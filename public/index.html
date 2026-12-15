@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rook &amp; Roll</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#ecece0;--card:#fff;--ink:#22281c;--mut:#6b705f;--line:#d9d9c8;--g:#5f7f3f;--g2:#769656;--cream:#eeeed2;--win:#3d7a35;--loss:#b3402f}
+@media(prefers-color-scheme:dark){:root{--bg:#1d2119;--card:#272c22;--ink:#eeeed2;--mut:#a0a58f;--line:#3a4033;--g:#8fb36a;--win:#8fc27f;--loss:#e07b69}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Georgia,serif}
+.strip{height:14px;background:repeating-linear-gradient(90deg,var(--g2) 0 14px,var(--cream) 14px 28px)}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+h1{margin:0;font-size:1.6rem}h2{margin:0 0 10px;font-size:1.1rem}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--g);color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
+button.o{background:none;color:var(--ink);border:1px solid var(--line)}button.on{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--g);outline-offset:2px}
+input,select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 150px}nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+.sc{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:normal}.m{color:var(--mut)}.w{color:var(--win)}.l{color:var(--loss)}
+.it{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{color:var(--g)}
+</style></head><body><div class="strip"></div>
+<div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
+<p class="m" style="font-size:.85rem">Ratings and win/loss records come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
+<script>
+const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:body?JSON.stringify(body):undefined});
+ const d=await r.json().catch(()=>({}));if(r.status===401&&tok){tok='';localStorage.removeItem('t');render()}if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
+function go(v){view=v;location.hash=v;render()}addEventListener('hashchange',()=>{view=location.hash.slice(1)||'rooms';render()});
+function board(rows,useDelta){
+ const R=x=>x.ratings[mode]??-1,key=x=>sort==='rating'?R(x):(x.gw);
+ rows=rows.slice().sort((a,b)=>key(b)-key(a)||R(b)-R(a));
+ const W=useDelta&&sort==='wins';
+ return `<div class="sc"><table><tr><th>#</th><th>Player</th><th>${mode} rating</th><th>Wins</th><th>Losses</th><th>Draws</th>${useDelta?'<th>Won since joining</th>':''}</tr>`+
+ rows.map((x,i)=>`<tr><td>${i+1}</td><td><a href="https://www.chess.com/member/${encodeURIComponent(x.u)}" target="_blank" rel="noopener">${esc(x.u)}</a></td><td><b>${x.ratings[mode]??'–'}</b></td><td class="w">${x.w}</td><td class="l">${x.l}</td><td>${x.d}</td>${useDelta?`<td>+${x.gw} / −${x.gl}</td>`:''}</tr>`).join('')+'</table></div>'}
+function controls(d){return `<div class="row" style="margin-bottom:10px"><select id="md">${['rapid','blitz','bullet','daily'].map(m=>`<option ${m===mode?'selected':''}>${m}</option>`).join('')}</select>${d?`<select id="so"><option value="rating" ${sort==='rating'?'selected':''}>Rank by rating</option><option value="wins" ${sort==='wins'?'selected':''}>Rank by wins since joining</option></select>`:''}</div>`}
+function bindCtl(f){$('#md').onchange=e=>{mode=e.target.value;f()};if($('#so'))$('#so').onchange=e=>{sort=e.target.value;f()}}
+async function render(){
+ const m=$('#main');
+ $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
+ if($('#out'))$('#out').onclick=()=>{tok='';localStorage.removeItem('t');render()};
+ $('#nav').innerHTML=tok?[['rooms','Rooms'],['global','Global ratings']].map(([k,t])=>`<button class="${view===k||(k==='rooms'&&view.startsWith('r-'))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
+ $('#nav').querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.v));
+ if(!tok)return login(m);
+ try{
+ if(view==='global'){m.innerHTML='<div class="card"><p class="m">Loading…</p></div>';const d=await api('global');
+  m.innerHTML=`<div class="card"><h2>Everyone signed in</h2>${controls(0)}${board(d.rows,0)}</div>`;bindCtl(render);return}
+ if(view.startsWith('r-')){const d=await api('rooms/'+view.slice(2));
+  m.innerHTML=`<div class="card"><h2>${esc(d.name)} <span class="m">(${d.pub?'public':'private'})</span></h2>${d.code?`<p class="m" style="margin:0">Join code: <code>${esc(d.code)}</code></p>`:'<button id="jn">Join this room</button>'}</div><div class="card"><h2>Leaderboard</h2>${controls(1)}${board(d.rows,1)}</div>`;
+  bindCtl(render);if($('#jn'))$('#jn').onclick=async()=>{await api('join',{id:view.slice(2)});render()};return}
+ const d=await api('rooms');const li=r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.n} players${r.pub?'':' · private'}</span></span><button class="o" data-o="${r.id}">Open</button></div>`;
+ m.innerHTML=`<div class="card"><h2>New room</h2><div class="row"><input id="rn" placeholder="Room name"><select id="rv"><option value="1">Public</option><option value="">Private (join code)</option></select><button id="mk">Create</button></div></div>
+ <div class="card"><h2>Join with a code</h2><div class="row"><input id="jc" placeholder="Code" maxlength="6"><button id="jb">Join</button></div><p id="er" class="l" style="margin:6px 0 0"></p></div>
+ <div class="card"><h2>Your rooms</h2>${d.rooms.filter(r=>r.mine).map(li).join('')||'<p class="m">You haven’t joined a room yet.</p>'}</div>
+ <div class="card"><h2>Public rooms</h2>${d.rooms.filter(r=>r.pub&&!r.mine).map(li).join('')||'<p class="m">No other public rooms.</p>'}</div>`;
+ m.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>go('r-'+b.dataset.o));
+ const fail=e=>$('#er').textContent=e.message;
+ $('#mk').onclick=()=>api('rooms',{name:$('#rn').value,pub:!!$('#rv').value}).then(r=>go('r-'+r.id)).catch(fail);
+ $('#jb').onclick=()=>api('join',{code:$('#jc').value}).then(r=>go('r-'+r.id)).catch(fail);
+ }catch(e){if(tok)m.innerHTML=`<div class="card"><p class="l">${esc(e.message)}</p></div>`}
+}
+function login(m){
+ m.innerHTML=`<div class="card"><h2>Sign in with your chess.com account</h2><p class="m">Enter your username. We’ll give you a short code to paste into the Location field of your chess.com profile, which proves the account is yours.</p><div class="row"><input id="un" placeholder="chess.com username"><button id="go">Get code</button></div><p id="er" class="l"></p><div id="st2"></div></div>`;
+ const fail=e=>$('#er').textContent=e.message;
+ $('#go').onclick=async()=>{try{$('#er').textContent='';const u=$('#un').value.trim();const d=await api('claim',{username:u});
+  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(d.code)}</code> and save.<br>3. Come back and press Verify. You can change your location back afterwards.</p><button id="vf">Verify</button>`;
+  $('#vf').onclick=async()=>{try{const v=await api('verify',{username:u});tok=v.token;user=v.username;localStorage.setItem('t',tok);localStorage.setItem('u',user);render()}catch(e){fail(e)}}}catch(e){fail(e)}}}
+render();
+</script></body></html>
