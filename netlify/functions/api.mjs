@@ -5,21 +5,24 @@ const rnd = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toS
 const U = (u) => String(u || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 40);
 const UA = { headers: { "User-Agent": "RookAndRoll/1.0 (Netlify site)" } };
 const MODES = ["rapid", "blitz", "bullet", "daily"];
+const Z = () => ({ w: 0, l: 0, d: 0 });
+const EMPTY = () => ({ ratings: {}, rec: Object.fromEntries(MODES.map(m => [m, Z()])) });
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const okLink = (l) => (/^https:\/\/(www\.)?chess\.com\//.test(String(l || "")) ? l : "");
 
 async function cc(path) {
   try { const r = await fetch("https://api.chess.com/pub/player/" + path, UA); return r.ok ? r.json() : null; } catch { return null; }
 }
-// Ratings and records come only from chess.com. Cached 5 minutes.
 async function stats(u) {
   const s = S(), k = "stats/" + u, c = await s.get(k, { type: "json" });
-  if (c && Date.now() - c.t < 300000) return c.d;
+  if (c && c.d.rec && Date.now() - c.t < 300000) return c.d;
   const raw = await cc(u + "/stats");
-  if (!raw) return c ? c.d : null;
-  const d = { ratings: {}, w: 0, l: 0, d: 0 };
+  if (!raw) return c && c.d.rec ? c.d : null;
+  const d = { ratings: {}, rec: {} };
   for (const m of MODES) {
-    const x = raw["chess_" + m]; if (!x) continue;
-    d.ratings[m] = x.last?.rating ?? null;
-    const r = x.record || {}; d.w += r.win || 0; d.l += r.loss || 0; d.d += r.draw || 0;
+    const x = raw["chess_" + m], r = x?.record || {};
+    d.ratings[m] = x?.last?.rating ?? null;
+    d.rec[m] = { w: r.win || 0, l: r.loss || 0, d: r.draw || 0 };
   }
   await s.setJSON(k, { t: Date.now(), d });
   return d;
@@ -31,18 +34,30 @@ async function me(req) {
   return r ? r.u : null;
 }
 async function addMember(room, u) {
-  const b = (await stats(u)) || { w: 0, l: 0, d: 0 };
-  if (!room.members[u]) room.members[u] = { base: { w: b.w, l: b.l, d: b.d }, at: Date.now() };
+  if (!room.members[u]) { const st = (await stats(u)) || EMPTY(); room.members[u] = { base: clone(st.rec), at: Date.now() }; }
 }
+const loadRoom = (id) => S().get("rooms/" + String(id || "").replace(/[^a-z0-9]/g, ""), { type: "json" });
+const save = (r) => S().setJSON("rooms/" + r.id, r);
 async function allRooms() {
   const s = S(), { blobs } = await s.list({ prefix: "rooms/" });
   return (await Promise.all(blobs.map(b => s.get(b.key, { type: "json" })))).filter(Boolean);
 }
+async function monthGames(u, y, m) {
+  const s = S(), k = `arch/${u}/${y}-${m}`, c = await s.get(k, { type: "json" });
+  if (c && Date.now() - c.t < 300000) return c.g;
+  const raw = await cc(`${u}/games/${y}/${String(m).padStart(2, "0")}`);
+  if (!raw) return c ? c.g : [];
+  const g = (raw.games || []).filter(x => x.rules === "chess").map(x => ({
+    url: x.url, w: x.white.username.toLowerCase(), b: x.black.username.toLowerCase(),
+    wr: x.white.result, br: x.black.result, tc: x.time_class, t: x.end_time * 1000 }));
+  await s.setJSON(k, { t: Date.now(), g });
+  return g;
+}
 
 export default async (req) => {
-  const url = new URL(req.url), p = url.pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
-  const s = S(), body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
-  const route = req.method + " " + (p[0] || "");
+  const p = new URL(req.url).pathname.replace(/^\/api\/?/, "").split("/").filter(Boolean);
+  const s = S(), M = req.method, body = M === "POST" ? await req.json().catch(() => ({})) : {};
+  const [a, b, c, d, e] = p, route = M + " " + (a || "");
 
   if (route === "POST claim") {
     const u = U(body.username);
@@ -56,10 +71,10 @@ export default async (req) => {
     if (!pend || Date.now() - pend.t > 3600000) return J({ error: "Code expired. Start again." }, 400);
     const prof = await cc(u);
     if (!prof || !String(prof.location || "").includes(pend.code))
-      return J({ error: "Code not found in your chess.com location yet. It can take a minute to appear." }, 400);
+      return J({ error: "Code not found in your chess.com location yet. It can take a few minutes to appear." }, 400);
     const token = rnd(24);
     await s.setJSON("tok/" + token, { u });
-    await s.setJSON("users/" + u, { u, name: prof.username, avatar: prof.avatar || "", at: Date.now() });
+    await s.setJSON("users/" + u, { u, name: prof.username, at: Date.now() });
     await s.delete("pending/" + u);
     return J({ token, username: prof.username });
   }
@@ -68,40 +83,105 @@ export default async (req) => {
 
   if (route === "GET global") {
     const { blobs } = await s.list({ prefix: "users/" });
-    const rows = await Promise.all(blobs.slice(0, 60).map(async b => {
-      const usr = await s.get(b.key, { type: "json" }); if (!usr) return null;
-      const st = await stats(usr.u); return st ? { u: usr.name, ...st } : null;
+    const rows = await Promise.all(blobs.slice(0, 60).map(async x => {
+      const usr = await s.get(x.key, { type: "json" }); if (!usr) return null;
+      const st = await stats(usr.u); return st ? { u: usr.name, ratings: st.ratings, rec: st.rec } : null;
     }));
     return J({ rows: rows.filter(Boolean) });
   }
   if (!u) return J({ error: "Sign in with chess.com first." }, 401);
 
-  if (route === "GET rooms" && !p[1]) {
+  if (route === "GET rooms" && !b) {
     const rooms = await allRooms();
     return J({ rooms: rooms.filter(r => r.pub || r.members[u]).map(r => ({ id: r.id, name: r.name, pub: r.pub, n: Object.keys(r.members).length, mine: !!r.members[u] })) });
   }
-  if (route === "POST rooms") {
+  if (route === "POST rooms" && !b) {
     const name = String(body.name || "").trim().slice(0, 50);
     if (!name) return J({ error: "Name the room." }, 400);
-    const room = { id: rnd(4), name, pub: !!body.pub, code: rnd(3).toUpperCase(), owner: u, members: {} };
-    await addMember(room, u); await s.setJSON("rooms/" + room.id, room);
+    const room = { id: rnd(4), name, pub: !!body.pub, code: rnd(3).toUpperCase(), owner: u, members: {}, tours: [] };
+    await addMember(room, u); await save(room);
     return J({ id: room.id });
   }
   if (route === "POST join") {
     const rooms = await allRooms();
     const room = rooms.find(r => (body.id && r.id === body.id && r.pub) || (body.code && !r.pub && r.code === String(body.code).toUpperCase().trim()));
     if (!room) return J({ error: "No room found." }, 404);
-    await addMember(room, u); await s.setJSON("rooms/" + room.id, room);
+    await addMember(room, u); await save(room);
     return J({ id: room.id });
   }
-  if (route === "GET rooms" && p[1]) {
-    const room = await s.get("rooms/" + p[1].replace(/[^a-z0-9]/g, ""), { type: "json" });
+
+  if (a === "rooms" && b) {
+    const room = await loadRoom(b);
     if (!room || (!room.pub && !room.members[u])) return J({ error: "Room not found." }, 404);
-    const rows = await Promise.all(Object.entries(room.members).map(async ([m, v]) => {
-      const st = (await stats(m)) || { ratings: {}, w: 0, l: 0, d: 0 };
-      return { u: m, ratings: st.ratings, w: st.w, l: st.l, d: st.d, gw: Math.max(0, st.w - v.base.w), gl: Math.max(0, st.l - v.base.l), gd: Math.max(0, st.d - v.base.d) };
-    }));
-    return J({ name: room.name, pub: room.pub, code: room.members[u] ? room.code : null, joined: !!room.members[u], rows });
+    room.tours = room.tours || [];
+    const owner = room.owner === u, member = !!room.members[u];
+    const drop = (t) => room.tours.forEach(x => { x.players = x.players.filter(q => q !== t); });
+    const deny = () => J({ error: "Only the room owner can do that." }, 403);
+
+    if (M === "POST" && c === "delete") { if (!owner) return deny(); await s.delete("rooms/" + room.id); return J({ ok: 1 }); }
+    if (M === "POST" && c === "kick") {
+      const t = U(body.u);
+      if (!owner) return deny();
+      if (t === room.owner || !room.members[t]) return J({ error: "Can't remove that player." }, 400);
+      delete room.members[t]; drop(t); await save(room); return J({ ok: 1 });
+    }
+    if (M === "POST" && c === "leave") {
+      if (owner || !member) return J({ error: "Owners must delete the room instead." }, 400);
+      delete room.members[u]; drop(u); await save(room); return J({ ok: 1 });
+    }
+    if (c === "tournaments") {
+      if (M === "POST" && !d) {
+        if (!owner) return deny();
+        const name = String(body.name || "").trim().slice(0, 60), start = +body.start, end = +body.end;
+        const tc = ["any", ...MODES].includes(body.tc) ? body.tc : "any";
+        if (!name || !start || !end || end <= start) return J({ error: "Give a name and a valid start and end." }, 400);
+        if (end - start > 31 * 864e5) return J({ error: "Tournaments can last up to 31 days." }, 400);
+        const t = { id: rnd(3), name, tc, start, end, link: okLink(body.link), players: [u] };
+        room.tours.push(t); await save(room); return J({ id: t.id });
+      }
+      const t = room.tours.find(x => x.id === d);
+      if (!t) return J({ error: "Tournament not found." }, 404);
+      if (M === "POST" && e === "join") {
+        if (!member) return J({ error: "Join the room first." }, 403);
+        if (!t.players.includes(u)) { if (t.players.length >= 16) return J({ error: "Tournament is full (16 players)." }, 400); t.players.push(u); }
+        await save(room); return J({ ok: 1 });
+      }
+      if (M === "POST" && e === "leave") { t.players = t.players.filter(q => q !== u); await save(room); return J({ ok: 1 }); }
+      if (M === "POST" && e === "delete") { if (!owner) return deny(); room.tours = room.tours.filter(x => x !== t); await save(room); return J({ ok: 1 }); }
+      if (M === "GET") {
+        const set = new Set(t.players), tab = {}, seen = new Set(), list = [];
+        t.players.forEach(q => { tab[q] = { u: q, w: 0, l: 0, d: 0, pts: 0 }; });
+        const months = [];
+        for (let x = new Date(Date.UTC(new Date(t.start).getUTCFullYear(), new Date(t.start).getUTCMonth(), 1)); x.getTime() <= t.end; x.setUTCMonth(x.getUTCMonth() + 1))
+          months.push([x.getUTCFullYear(), x.getUTCMonth() + 1]);
+        const batches = await Promise.all(t.players.flatMap(q => months.map(([y, m]) => monthGames(q, y, m))));
+        for (const g of batches.flat()) {
+          if (seen.has(g.url) || !set.has(g.w) || !set.has(g.b) || g.w === g.b) continue;
+          if (g.t < t.start || g.t > t.end || (t.tc !== "any" && g.tc !== t.tc)) continue;
+          seen.add(g.url);
+          const res = g.wr === "win" ? "1-0" : g.br === "win" ? "0-1" : "½-½";
+          if (res === "1-0") { tab[g.w].w++; tab[g.w].pts++; tab[g.b].l++; }
+          else if (res === "0-1") { tab[g.b].w++; tab[g.b].pts++; tab[g.w].l++; }
+          else { tab[g.w].d++; tab[g.b].d++; tab[g.w].pts += .5; tab[g.b].pts += .5; }
+          list.push({ w: g.w, b: g.b, res, url: g.url, t: g.t });
+        }
+        const rows = Object.values(tab).sort((x, y) => y.pts - x.pts || y.w - x.w);
+        return J({ t: { id: t.id, name: t.name, tc: t.tc, start: t.start, end: t.end, link: t.link }, rows, games: list.sort((x, y) => y.t - x.t).slice(0, 15), owner, joined: t.players.includes(u), member, roomName: room.name });
+      }
+    }
+    if (M === "GET" && !c) {
+      let dirty = false;
+      const rows = await Promise.all(Object.entries(room.members).map(async ([m, v]) => {
+        const st = (await stats(m)) || EMPTY();
+        if (!v.base || !v.base.rapid) { v.base = clone(st.rec); dirty = true; }
+        const gain = {};
+        for (const md of MODES) { const q = v.base[md] || Z(), r = st.rec[md]; gain[md] = { w: Math.max(0, r.w - q.w), l: Math.max(0, r.l - q.l), d: Math.max(0, r.d - q.d) }; }
+        return { u: m, ratings: st.ratings, rec: st.rec, gain };
+      }));
+      if (dirty) await save(room);
+      return J({ name: room.name, pub: room.pub, owner: room.owner, isOwner: owner, code: member ? room.code : null, joined: member, rows,
+        tours: room.tours.map(t => ({ id: t.id, name: t.name, tc: t.tc, start: t.start, end: t.end, n: t.players.length })) });
+    }
   }
   return J({ error: "Not found" }, 404);
 };
