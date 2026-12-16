@@ -9,6 +9,8 @@ const Z = () => ({ w: 0, l: 0, d: 0 });
 const EMPTY = () => ({ ratings: {}, rec: Object.fromEntries(MODES.map(m => [m, Z()])) });
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const okLink = (l) => (/^https:\/\/(www\.)?chess\.com\//.test(String(l || "")) ? l : "");
+const clip = (t, n) => String(t || "").trim().slice(0, n);
+const pick = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map(U))].filter(Boolean).slice(0, 10);
 
 async function cc(path) {
   try { const r = await fetch("https://api.chess.com/pub/player/" + path, UA); return r.ok ? r.json() : null; } catch { return null; }
@@ -27,7 +29,6 @@ async function stats(u) {
   await s.setJSON(k, { t: Date.now(), d });
   return d;
 }
-// Last login time from the chess.com profile. Cached 2 minutes.
 async function prof(u) {
   const s = S(), k = "prof/" + u, c = await s.get(k, { type: "json" });
   if (c && Date.now() - c.t < 120000) return c.d;
@@ -37,7 +38,6 @@ async function prof(u) {
   await s.setJSON(k, { t: Date.now(), d });
   return d;
 }
-// Daily games currently in progress. Cached 2 minutes.
 async function daily(u) {
   const s = S(), k = "daily/" + u, c = await s.get(k, { type: "json" });
   if (c && Date.now() - c.t < 120000) return c.g;
@@ -112,6 +112,34 @@ export default async (req) => {
   }
   if (!u) return J({ error: "Sign in with chess.com first." }, 401);
 
+  // People you can message
+  if (route === "GET users") {
+    const { blobs } = await s.list({ prefix: "users/" });
+    const us = await Promise.all(blobs.slice(0, 200).map(x => s.get(x.key, { type: "json" })));
+    return J({ users: us.filter(x => x && x.u !== u).map(x => x.u).sort() });
+  }
+  // Mailbox
+  if (a === "mail") {
+    const k = "mail/" + u, box = (await s.get(k, { type: "json" })) || [];
+    if (M === "GET") return J({ msgs: box.slice().reverse(), unread: box.filter(x => !x.read).length });
+    if (M === "POST" && b === "send") {
+      const text = clip(body.text, 1000), to = pick(body.to).filter(x => x !== u);
+      if (!text || !to.length) return J({ error: "Pick at least one person and write a message." }, 400);
+      const sent = [];
+      for (const r of to) {
+        if (!(await s.get("users/" + r, { type: "json" }))) continue;
+        const kk = "mail/" + r, bx = (await s.get(kk, { type: "json" })) || [];
+        bx.push({ id: rnd(4), from: u, to, text, t: Date.now(), read: false });
+        await s.setJSON(kk, bx.slice(-100)); sent.push(r);
+      }
+      if (!sent.length) return J({ error: "Those people haven't signed in here yet." }, 400);
+      return J({ sent });
+    }
+    if (M === "POST" && b === "read") { box.forEach(x => { x.read = true; }); await s.setJSON(k, box); return J({ ok: 1 }); }
+    if (M === "POST" && b === "delete") { await s.setJSON(k, box.filter(x => x.id !== body.id)); return J({ ok: 1 }); }
+    return J({ error: "Not found" }, 404);
+  }
+
   if (route === "GET rooms" && !b) {
     const rooms = await allRooms();
     return J({ rooms: rooms.filter(r => r.pub || r.members[u]).map(r => ({ id: r.id, name: r.name, pub: r.pub, n: Object.keys(r.members).length, mine: !!r.members[u] })) });
@@ -139,7 +167,7 @@ export default async (req) => {
     const drop = (t) => room.tours.forEach(x => { x.players = x.players.filter(q => q !== t); });
     const deny = () => J({ error: "Only the room owner can do that." }, 403);
 
-    if (M === "POST" && c === "delete") { if (!owner) return deny(); await s.delete("rooms/" + room.id); return J({ ok: 1 }); }
+    if (M === "POST" && c === "delete") { if (!owner) return deny(); await s.delete("rooms/" + room.id); await s.delete("chat/" + room.id); return J({ ok: 1 }); }
     if (M === "POST" && c === "kick") {
       const t = U(body.u);
       if (!owner) return deny();
@@ -149,6 +177,22 @@ export default async (req) => {
     if (M === "POST" && c === "leave") {
       if (owner || !member) return J({ error: "Owners must delete the room instead." }, 400);
       delete room.members[u]; drop(u); await save(room); return J({ ok: 1 });
+    }
+    // Room chat: to everyone, or only to chosen members
+    if (c === "chat") {
+      if (!member) return J({ error: "Join the room first." }, 403);
+      const k = "chat/" + room.id, all = (await s.get(k, { type: "json" })) || [];
+      if (M === "POST") {
+        const text = clip(body.text, 500);
+        if (!text) return J({ error: "Write something." }, 400);
+        const to = pick(body.to).filter(x => room.members[x] && x !== u);
+        all.push({ id: rnd(4), from: u, to, text, t: Date.now() });
+        await s.setJSON(k, all.slice(-200)); return J({ ok: 1 });
+      }
+      return J({
+        msgs: all.filter(x => !x.to || !x.to.length || x.from === u || x.to.includes(u)).slice(-100),
+        members: Object.keys(room.members).filter(x => x !== u)
+      });
     }
     if (c === "tournaments") {
       if (M === "POST" && !d) {
@@ -190,7 +234,6 @@ export default async (req) => {
         return J({ t: { id: t.id, name: t.name, tc: t.tc, start: t.start, end: t.end, link: t.link }, rows, games: list.sort((x, y) => y.t - x.t).slice(0, 15), owner, joined: t.players.includes(u), member, roomName: room.name });
       }
     }
-    // Who is active: last login, daily games in progress, games finished in the last 24h
     if (M === "GET" && c === "activity") {
       const names = Object.keys(room.members).slice(0, 20), now = new Date(), seen = new Set(), recent = [];
       const months = [[now.getUTCFullYear(), now.getUTCMonth() + 1]];
