@@ -23,13 +23,14 @@ th{color:var(--mut);font-weight:normal}.m{color:var(--mut)}.w{color:var(--win)}.
 code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{color:var(--g)}label{font-size:.85rem;color:var(--mut)}
 </style></head><body><div class="strip"></div>
 <div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
-<p class="m" style="font-size:.85rem">Ratings, records and tournament games come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
+<p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
 const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating';
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
 const safe=l=>/^https:\/\//.test(l||'')?esc(l):'#';
+const ago=t=>{if(!t)return 'unknown';const m=Math.round((Date.now()-t)/6e4);return m<10?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' d ago'};
 async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:body?JSON.stringify(body):undefined});
  const d=await r.json().catch(()=>({}));if(r.status===401&&tok){tok='';localStorage.removeItem('t');render()}if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
 function go(v){view=v;location.hash=v;render()}addEventListener('hashchange',()=>{view=location.hash.slice(1)||'rooms';render()});
@@ -41,6 +42,15 @@ function board(rows,o){
 function controls(g){return `<div class="row" style="margin-bottom:10px"><select id="md">${MODES.map(m=>`<option ${m===mode?'selected':''}>${m}</option>`).join('')}</select>${g?`<select id="so"><option value="rating" ${sort==='rating'?'selected':''}>Rank by rating</option><option value="wins" ${sort==='wins'?'selected':''}>Rank by wins since joining</option></select>`:''}</div>`}
 function bindCtl(){$('#md').onchange=e=>{mode=e.target.value;render()};if($('#so'))$('#so').onchange=e=>{sort=e.target.value;render()}}
 async function act(path,body,next,ask){if(ask&&!confirm(ask))return;try{await api(path,body||{});next()}catch(e){alert(e.message)}}
+async function loadAct(id){
+ const el=$('#act');if(!el)return;el.innerHTML='<span class="m">Loading…</span>';
+ try{const d=await api(`rooms/${id}/activity`);
+  const rows=d.rows.slice().sort((a,b)=>b.last-a.last);
+  el.innerHTML=rows.map(r=>`<div class="it" style="align-items:flex-start"><span><b>${esc(r.u)}</b> <span class="m">· last online ${ago(r.last)}</span>${r.daily.map(g=>`<div style="font-size:.9rem">♟ Daily game vs ${esc(g.opp)} · ${g.mine?esc(r.u):esc(g.opp)} to move <a href="${safe(g.url)}" target="_blank" rel="noopener">Watch ↗</a></div>`).join('')}</span></div>`).join('')
+  +`<h2 style="margin:16px 0 6px">Games in the last 24 hours</h2>`+(d.recent.map(g=>`<div class="it"><span>${esc(g.w)} <span class="m">vs</span> ${esc(g.b)} <b>${g.res}</b> <span class="m">· ${esc(g.tc)} · ${ago(g.t)}</span></span><a href="${safe(g.url)}" target="_blank" rel="noopener">Review ↗</a></div>`).join('')||'<p class="m">No recent games.</p>')
+  +`<p class="m" style="font-size:.85rem;margin:10px 0 0">Chess.com doesn’t share live rapid, blitz or bullet games in progress, so those show up here a few minutes after they finish. Daily games in progress can be watched on chess.com.</p>`;
+ }catch(e){el.innerHTML=`<span class="l">${esc(e.message)}</span>`}
+}
 async function render(){
  const m=$('#main');
  $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
@@ -65,6 +75,7 @@ async function render(){
   m.innerHTML=`<div class="card"><h2>${esc(d.name)} <span class="m">(${d.pub?'public':'private'})</span></h2>${d.code?`<p class="m" style="margin:0 0 8px">Join code: <code>${esc(d.code)}</code></p>`:'<button id="jn">Join this room</button>'}
   <div class="row">${d.isOwner?'<button class="r" id="del">Delete room</button>':d.joined?'<button class="o" id="lvr">Leave room</button>':''}</div></div>
   <div class="card"><h2>Leaderboard</h2>${controls(1)}${board(d.rows,{gain:1,kick:d.isOwner,owner:d.owner})}</div>
+  <div class="card"><div class="it" style="border:0;padding:0 0 8px"><h2 style="margin:0">Activity</h2><button class="o s" id="ra">Refresh</button></div><div id="act"></div></div>
   <div class="card"><h2>Tournaments</h2>${d.tours.map(t=>`<div class="it"><span>${esc(t.name)} <span class="m">· ${t.tc==='any'?'any':esc(t.tc)} · ${t.n} players · ends ${fmt(t.end)}</span></span><button class="o" data-t="${t.id}">Open</button></div>`).join('')||'<p class="m">No tournaments yet.</p>'}
   ${d.isOwner?`<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><h2>Create a tournament</h2>
   <div class="row"><div><label>Name</label><input id="tn"></div><div><label>Time control</label><select id="tt"><option value="any">Any</option>${MODES.map(x=>`<option>${x}</option>`).join('')}</select></div></div>
@@ -78,6 +89,7 @@ async function render(){
   if($('#del'))$('#del').onclick=()=>act(`rooms/${id}/delete`,0,()=>go('rooms'),'Delete this room and its tournaments for everyone?');
   if($('#lvr'))$('#lvr').onclick=()=>act(`rooms/${id}/leave`,0,()=>go('rooms'),'Leave this room?');
   if($('#tm'))$('#tm').onclick=async()=>{try{const t=await api(`rooms/${id}/tournaments`,{name:$('#tn').value,tc:$('#tt').value,start:new Date($('#ts').value).getTime(),end:new Date($('#te').value).getTime(),link:$('#tl').value});go(`t-${id}-${t.id}`)}catch(e){alert(e.message)}};
+  $('#ra').onclick=()=>loadAct(id);loadAct(id);
   return}
  const d=await api('rooms');const li=r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.n} players${r.pub?'':' · private'}</span></span><button class="o" data-o="${r.id}">Open</button></div>`;
  m.innerHTML=`<div class="card"><h2>New room</h2><div class="row"><input id="rn" placeholder="Room name"><select id="rv"><option value="1">Public</option><option value="">Private (join code)</option></select><button id="mk">Create</button></div></div>
