@@ -27,6 +27,27 @@ async function stats(u) {
   await s.setJSON(k, { t: Date.now(), d });
   return d;
 }
+// Last login time from the chess.com profile. Cached 2 minutes.
+async function prof(u) {
+  const s = S(), k = "prof/" + u, c = await s.get(k, { type: "json" });
+  if (c && Date.now() - c.t < 120000) return c.d;
+  const p = await cc(u);
+  if (!p) return c ? c.d : null;
+  const d = { last: (p.last_online || 0) * 1000 };
+  await s.setJSON(k, { t: Date.now(), d });
+  return d;
+}
+// Daily games currently in progress. Cached 2 minutes.
+async function daily(u) {
+  const s = S(), k = "daily/" + u, c = await s.get(k, { type: "json" });
+  if (c && Date.now() - c.t < 120000) return c.g;
+  const raw = await cc(u + "/games");
+  if (!raw) return c ? c.g : [];
+  const nm = (x) => String(x || "").split("/").pop().toLowerCase();
+  const g = (raw.games || []).map(x => ({ url: x.url, w: nm(x.white), b: nm(x.black), turn: x.turn, by: (x.move_by || 0) * 1000 }));
+  await s.setJSON(k, { t: Date.now(), g });
+  return g;
+}
 async function me(req) {
   const t = (req.headers.get("authorization") || "").replace("Bearer ", "");
   if (!t) return null;
@@ -69,14 +90,14 @@ export default async (req) => {
   if (route === "POST verify") {
     const u = U(body.username), pend = await s.get("pending/" + u, { type: "json" });
     if (!pend || Date.now() - pend.t > 3600000) return J({ error: "Code expired. Start again." }, 400);
-    const prof = await cc(u);
-    if (!prof || !String(prof.location || "").includes(pend.code))
+    const pr = await cc(u);
+    if (!pr || !String(pr.location || "").includes(pend.code))
       return J({ error: "Code not found in your chess.com location yet. It can take a few minutes to appear." }, 400);
     const token = rnd(24);
     await s.setJSON("tok/" + token, { u });
-    await s.setJSON("users/" + u, { u, name: prof.username, at: Date.now() });
+    await s.setJSON("users/" + u, { u, name: pr.username, at: Date.now() });
     await s.delete("pending/" + u);
-    return J({ token, username: prof.username });
+    return J({ token, username: pr.username });
   }
   const u = await me(req);
   if (route === "GET me") return u ? J({ username: u }) : J({ error: "Not signed in" }, 401);
@@ -168,6 +189,22 @@ export default async (req) => {
         const rows = Object.values(tab).sort((x, y) => y.pts - x.pts || y.w - x.w);
         return J({ t: { id: t.id, name: t.name, tc: t.tc, start: t.start, end: t.end, link: t.link }, rows, games: list.sort((x, y) => y.t - x.t).slice(0, 15), owner, joined: t.players.includes(u), member, roomName: room.name });
       }
+    }
+    // Who is active: last login, daily games in progress, games finished in the last 24h
+    if (M === "GET" && c === "activity") {
+      const names = Object.keys(room.members).slice(0, 20), now = new Date(), seen = new Set(), recent = [];
+      const months = [[now.getUTCFullYear(), now.getUTCMonth() + 1]];
+      if (now.getUTCDate() <= 1) { const pm = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)); months.push([pm.getUTCFullYear(), pm.getUTCMonth() + 1]); }
+      const rows = await Promise.all(names.map(async q => {
+        const [pf, dg, ...ms] = await Promise.all([prof(q), daily(q), ...months.map(([y, m]) => monthGames(q, y, m))]);
+        ms.flat().forEach(g => {
+          if (g.t < Date.now() - 864e5 || seen.has(g.url)) return;
+          seen.add(g.url);
+          recent.push({ url: g.url, w: g.w, b: g.b, res: g.wr === "win" ? "1-0" : g.br === "win" ? "0-1" : "½-½", tc: g.tc, t: g.t });
+        });
+        return { u: q, last: pf ? pf.last : 0, daily: dg.map(x => ({ url: x.url, opp: x.w === q ? x.b : x.w, mine: x.turn === (x.w === q ? "white" : "black"), by: x.by })) };
+      }));
+      return J({ rows, recent: recent.sort((x, y) => y.t - x.t).slice(0, 20) });
     }
     if (M === "GET" && !c) {
       let dirty = false;
