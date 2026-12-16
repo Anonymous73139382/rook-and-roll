@@ -9,24 +9,27 @@
 .wrap{max-width:860px;margin:0 auto;padding:16px}
 header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 h1{margin:0;font-size:1.6rem}h2{margin:0 0 10px;font-size:1.1rem}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{background:var(--g);color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
 button:disabled{opacity:.6;cursor:default}
 button.o{background:none;color:var(--ink);border:1px solid var(--line)}button.on{background:var(--ink);color:var(--bg)}button.r{background:var(--loss)}
 button.s{padding:3px 10px;font-size:.85rem}
-button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--g);outline-offset:2px}
-input,select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--g);outline-offset:2px}
+input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
 .card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;margin-bottom:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1 1 150px}nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
 .sc{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 th{color:var(--mut);font-weight:normal}.m{color:var(--mut)}.w{color:var(--win)}.l{color:var(--loss)}
 .it{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.msgs{max-height:340px;overflow-y:auto;margin-bottom:10px}.msg{overflow-wrap:anywhere}
+.tag{font:12px sans-serif;background:var(--g);color:#fff;border-radius:99px;padding:1px 8px;margin-left:6px}
 code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{color:var(--g)}label{font-size:.85rem;color:var(--mut)}
 </style></head><body><div class="strip"></div>
 <div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
 <p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
-const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null;
+const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,chatPoll=null,chatTo=new Set(),mailTo=new Set();
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
@@ -43,6 +46,9 @@ function board(rows,o){
 function controls(g){return `<div class="row" style="margin-bottom:10px"><select id="md">${MODES.map(m=>`<option ${m===mode?'selected':''}>${m}</option>`).join('')}</select>${g?`<select id="so"><option value="rating" ${sort==='rating'?'selected':''}>Rank by rating</option><option value="wins" ${sort==='wins'?'selected':''}>Rank by wins since joining</option></select>`:''}</div>`}
 function bindCtl(){$('#md').onchange=e=>{mode=e.target.value;render()};if($('#so'))$('#so').onchange=e=>{sort=e.target.value;render()}}
 async function act(path,body,next,ask){if(ask&&!confirm(ask))return;try{await api(path,body||{});next()}catch(e){alert(e.message)}}
+function drawChips(el,names,set){
+ el.innerHTML=names.map(n=>`<button type="button" class="s ${set.has(n)?'':'o'}" data-c="${esc(n)}">${esc(n)}</button>`).join('')||'<span class="m">No one else yet.</span>';
+ el.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const n=b.dataset.c;set.has(n)?set.delete(n):set.add(n);drawChips(el,names,set)})}
 async function loadAct(id){
  const el=$('#act');if(!el)return;el.innerHTML='<span class="m">Loading…</span>';
  try{const d=await api(`rooms/${id}/activity`);
@@ -52,15 +58,43 @@ async function loadAct(id){
   +`<p class="m" style="font-size:.85rem;margin:10px 0 0">Chess.com doesn’t share live rapid, blitz or bullet games in progress, so those show up here a few minutes after they finish. Daily games in progress can be watched on chess.com.</p>`;
  }catch(e){el.innerHTML=`<span class="l">${esc(e.message)}</span>`}
 }
+let chatNames=[];
+async function loadChat(id,first){
+ const box=$('#msgs');if(!box)return;
+ try{const d=await api(`rooms/${id}/chat`);
+  if(first){chatNames=d.members;drawChips($('#chips'),chatNames,chatTo)}
+  const atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-40;
+  box.innerHTML=d.msgs.map(x=>`<div class="it msg" style="align-items:flex-start"><span><b>${esc(x.from)}</b>${x.to&&x.to.length?` <span class="m">→ ${x.to.map(esc).join(', ')} (private)</span>`:''}<br>${esc(x.text)}</span><span class="m" style="font-size:.8rem;white-space:nowrap">${ago(x.t)}</span></div>`).join('')||'<p class="m">No messages yet. Say hi!</p>';
+  if(first||atEnd)box.scrollTop=box.scrollHeight;
+ }catch(e){box.innerHTML=`<span class="l">${esc(e.message)}</span>`}
+}
+async function sendChat(id){
+ const i=$('#ct'),text=i.value.trim();if(!text)return;i.disabled=true;
+ try{await api(`rooms/${id}/chat`,{text,to:[...chatTo]});i.value='';await loadChat(id,false);$('#msgs').scrollTop=1e9}catch(e){alert(e.message)}
+ i.disabled=false;i.focus()}
+async function mailView(m){
+ const [d,us]=await Promise.all([api('mail'),api('users')]);
+ m.innerHTML=`<div class="card"><h2>New message</h2><label>To (tap names; you can pick several)</label><div class="chips" id="mchips"></div>
+  <textarea id="mt" rows="3" maxlength="1000" placeholder="Write a message…"></textarea><div style="margin-top:8px"><button id="ms">Send</button> <span id="mm" class="m"></span></div></div>
+  <div class="card"><h2>Inbox${d.unread?` <span class="tag">${d.unread} new</span>`:''}</h2>${d.msgs.map(x=>`<div class="it" style="align-items:flex-start"><span class="msg"><b>${esc(x.from)}</b> ${x.read?'':'<span class="tag">new</span> '}<span class="m">· ${ago(x.t)}${x.to.length>1?' · sent to '+x.to.map(esc).join(', '):''}</span><br>${esc(x.text)}</span><span style="white-space:nowrap"><button class="o s" data-rp="${esc(x.from)}">Reply</button> <button class="o s" data-dl="${x.id}">Delete</button></span></div>`).join('')||'<p class="m">Your inbox is empty.</p>'}</div>`;
+ drawChips($('#mchips'),us.users,mailTo);
+ m.querySelectorAll('[data-rp]').forEach(b=>b.onclick=()=>{mailTo=new Set([b.dataset.rp]);drawChips($('#mchips'),us.users,mailTo);$('#mt').focus();scrollTo(0,0)});
+ m.querySelectorAll('[data-dl]').forEach(b=>b.onclick=()=>act('mail/delete',{id:b.dataset.dl},render));
+ $('#ms').onclick=async()=>{try{const r=await api('mail/send',{to:[...mailTo],text:$('#mt').value});$('#mt').value='';mailTo.clear();drawChips($('#mchips'),us.users,mailTo);$('#mm').textContent='Sent to '+r.sent.join(', ')}catch(e){$('#mm').textContent=e.message}};
+ if(d.unread)api('mail/read',{}).catch(()=>{});
+}
 async function render(){
  const m=$('#main');
  if(poll&&tok){clearInterval(poll);poll=null}
+ if(chatPoll){clearInterval(chatPoll);chatPoll=null}
  $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
  if($('#out'))$('#out').onclick=()=>{tok='';localStorage.removeItem('t');render()};
- $('#nav').innerHTML=tok?[['rooms','Rooms'],['global','Global ratings']].map(([k,t])=>`<button class="${view===k||(k==='rooms'&&/^[rt]-/.test(view))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
+ $('#nav').innerHTML=tok?[['rooms','Rooms'],['mail','Mailbox'],['global','Global ratings']].map(([k,t])=>`<button class="${view===k||(k==='rooms'&&/^[rt]-/.test(view))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
  $('#nav').querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.v));
  if(!tok)return login(m);
+ if(view!=='mail')api('mail').then(d=>{const b=document.querySelector('[data-v=mail]');if(b&&d.unread)b.textContent='Mailbox ('+d.unread+')'}).catch(()=>{});
  try{
+ if(view==='mail')return await mailView(m);
  if(view==='global'){m.innerHTML='<div class="card"><p class="m">Loading…</p></div>';const d=await api('global');
   m.innerHTML=`<div class="card"><h2>Everyone signed in</h2>${controls(0)}${board(d.rows,{})}</div>`;bindCtl();return}
  if(view.startsWith('t-')){const [,rid,tid]=view.split('-');const d=await api(`rooms/${rid}/tournaments/${tid}`),t=d.t,P=`rooms/${rid}/tournaments/${tid}/`;
@@ -77,6 +111,9 @@ async function render(){
   m.innerHTML=`<div class="card"><h2>${esc(d.name)} <span class="m">(${d.pub?'public':'private'})</span></h2>${d.code?`<p class="m" style="margin:0 0 8px">Join code: <code>${esc(d.code)}</code></p>`:'<button id="jn">Join this room</button>'}
   <div class="row">${d.isOwner?'<button class="r" id="del">Delete room</button>':d.joined?'<button class="o" id="lvr">Leave room</button>':''}</div></div>
   <div class="card"><h2>Leaderboard</h2>${controls(1)}${board(d.rows,{gain:1,kick:d.isOwner,owner:d.owner})}</div>
+  ${d.joined?`<div class="card"><h2>Chat</h2><div class="msgs" id="msgs"><span class="m">Loading…</span></div>
+  <label>Send to (tap names for a private message; pick no one to send to everyone)</label><div class="chips" id="chips"></div>
+  <div class="row"><input id="ct" maxlength="500" placeholder="Type a message…"><button id="cs" style="flex:0 0 auto">Send</button></div></div>`:''}
   <div class="card"><div class="it" style="border:0;padding:0 0 8px"><h2 style="margin:0">Activity</h2><button class="o s" id="ra">Refresh</button></div><div id="act"></div></div>
   <div class="card"><h2>Tournaments</h2>${d.tours.map(t=>`<div class="it"><span>${esc(t.name)} <span class="m">· ${t.tc==='any'?'any':esc(t.tc)} · ${t.n} players · ends ${fmt(t.end)}</span></span><button class="o" data-t="${t.id}">Open</button></div>`).join('')||'<p class="m">No tournaments yet.</p>'}
   ${d.isOwner?`<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><h2>Create a tournament</h2>
@@ -92,6 +129,7 @@ async function render(){
   if($('#lvr'))$('#lvr').onclick=()=>act(`rooms/${id}/leave`,0,()=>go('rooms'),'Leave this room?');
   if($('#tm'))$('#tm').onclick=async()=>{try{const t=await api(`rooms/${id}/tournaments`,{name:$('#tn').value,tc:$('#tt').value,start:new Date($('#ts').value).getTime(),end:new Date($('#te').value).getTime(),link:$('#tl').value});go(`t-${id}-${t.id}`)}catch(e){alert(e.message)}};
   $('#ra').onclick=()=>loadAct(id);loadAct(id);
+  if($('#msgs')){chatTo=new Set();loadChat(id,true);$('#cs').onclick=()=>sendChat(id);$('#ct').onkeydown=e=>{if(e.key==='Enter')sendChat(id)};chatPoll=setInterval(()=>loadChat(id,false),10000)}
   return}
  const d=await api('rooms');const li=r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.n} players${r.pub?'':' · private'}</span></span><button class="o" data-o="${r.id}">Open</button></div>`;
  m.innerHTML=`<div class="card"><h2>New room</h2><div class="row"><input id="rn" placeholder="Room name"><select id="rv"><option value="1">Public</option><option value="">Private (join code)</option></select><button id="mk">Create</button></div></div>
