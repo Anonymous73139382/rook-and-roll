@@ -11,6 +11,7 @@ header{display:flex;justify-content:space-between;align-items:center;flex-wrap:w
 h1{margin:0;font-size:1.6rem}h2{margin:0 0 10px;font-size:1.1rem}
 button,input,select{font:inherit;color:inherit}
 button{background:var(--g);color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
 button.o{background:none;color:var(--ink);border:1px solid var(--line)}button.on{background:var(--ink);color:var(--bg)}button.r{background:var(--loss)}
 button.s{padding:3px 10px;font-size:.85rem}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--g);outline-offset:2px}
@@ -25,7 +26,7 @@ code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{c
 <div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
 <p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
-const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating';
+const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null;
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
@@ -53,6 +54,7 @@ async function loadAct(id){
 }
 async function render(){
  const m=$('#main');
+ if(poll&&tok){clearInterval(poll);poll=null}
  $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
  if($('#out'))$('#out').onclick=()=>{tok='';localStorage.removeItem('t');render()};
  $('#nav').innerHTML=tok?[['rooms','Rooms'],['global','Global ratings']].map(([k,t])=>`<button class="${view===k||(k==='rooms'&&/^[rt]-/.test(view))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
@@ -103,10 +105,29 @@ async function render(){
  }catch(e){if(tok)m.innerHTML=`<div class="card"><p class="l">${esc(e.message)}</p></div>`}
 }
 function login(m){
- m.innerHTML=`<div class="card"><h2>Sign in with your chess.com account</h2><p class="m">Enter your username. We’ll give you a short code to paste into the Location field of your chess.com profile, which proves the account is yours.</p><div class="row"><input id="un" placeholder="chess.com username"><button id="go">Get code</button></div><p id="er" class="l"></p><div id="st2"></div></div>`;
- const fail=e=>$('#er').textContent=e.message;
- $('#go').onclick=async()=>{try{$('#er').textContent='';const u=$('#un').value.trim();const d=await api('claim',{username:u});
-  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(d.code)}</code> and save.<br>3. Come back and press Verify. You can change your location back afterwards.</p><button id="vf">Verify</button>`;
-  $('#vf').onclick=async()=>{try{const v=await api('verify',{username:u});tok=v.token;user=v.username;localStorage.setItem('t',tok);localStorage.setItem('u',user);render()}catch(e){fail(e)}}}catch(e){fail(e)}}}
+ let pend=null;try{pend=JSON.parse(localStorage.getItem('pend')||'null')}catch(e){}
+ if(pend&&Date.now()-pend.t>36e5)pend=null;
+ m.innerHTML=`<div class="card"><h2>Sign in with your chess.com account</h2><p class="m">Enter your username. We’ll give you a short code to paste into the Location field of your chess.com profile, which proves the account is yours.</p><div class="row"><input id="un" placeholder="chess.com username" value="${esc(pend?pend.u:'')}"><button id="go">Get code</button></div><p id="er" class="l"></p><div id="st2"></div></div>`;
+ const er=t=>{$('#er').textContent=t};
+ const stop=()=>{if(poll){clearInterval(poll);poll=null}};
+ function step2(u,code){
+  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below. We’ll keep checking and sign you in automatically.</p><button id="vf">I’ve saved it</button><p id="ln" class="m"></p>`;
+  const reset=t=>{$('#vf').disabled=false;$('#vf').textContent=t||'I’ve saved it'};
+  $('#vf').onclick=()=>{
+   stop();const t0=Date.now();let busy=false;$('#vf').disabled=true;$('#vf').textContent='Linking…';er('');
+   const tick=async()=>{
+    if(busy)return;busy=true;const sec=Math.round((Date.now()-t0)/1000);
+    $('#ln').textContent=`Linking… checking chess.com (${sec}s). You’ll be signed in as soon as your code shows up, usually under 2 minutes.`;
+    try{const v=await api('verify',{username:u});stop();localStorage.removeItem('pend');tok=v.token;user=v.username;localStorage.setItem('t',tok);localStorage.setItem('u',user);render();return}
+    catch(e){
+     if(/expired/i.test(e.message)){stop();localStorage.removeItem('pend');er(e.message);$('#ln').textContent='';reset();busy=false;return}
+     if(sec>300){stop();$('#ln').textContent='Still not showing up. Check that your Location saved correctly on chess.com, then try again.';reset('Try again');busy=false;return}
+    }
+    busy=false};
+   tick();poll=setInterval(tick,8000)};
+ }
+ if(pend)step2(pend.u,pend.code);
+ $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
+  localStorage.setItem('pend',JSON.stringify({u,code:d.code,t:Date.now()}));step2(u,d.code)}catch(e){er(e.message)}}}
 render();
 </script></body></html>
