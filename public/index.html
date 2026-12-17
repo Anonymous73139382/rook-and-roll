@@ -24,20 +24,26 @@ th{color:var(--mut);font-weight:normal}.m{color:var(--mut)}.w{color:var(--win)}.
 .it{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
 .msgs{max-height:340px;overflow-y:auto;margin-bottom:10px}.msg{overflow-wrap:anywhere}
 .tag{font:12px sans-serif;background:var(--g);color:#fff;border-radius:99px;padding:1px 8px;margin-left:6px}
+.warn{border:1px solid var(--loss);border-radius:6px;padding:8px 10px}
 code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{color:var(--g)}label{font-size:.85rem;color:var(--mut)}
 </style></head><body><div class="strip"></div>
 <div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
 <p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
-const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,chatPoll=null,chatTo=new Set(),mailTo=new Set();
+const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,pollTick=null,chatPoll=null,chatTo=new Set(),mailTo=new Set(),isAdmin=null,banMsg='';
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
 const safe=l=>/^https:\/\//.test(l||'')?esc(l):'#';
 const ago=t=>{if(!t)return 'unknown';const m=Math.round((Date.now()-t)/6e4);return m<10?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' d ago'};
+function signOut(){tok='';isAdmin=null;localStorage.removeItem('t')}
 async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:body?JSON.stringify(body):undefined});
- const d=await r.json().catch(()=>({}));if(r.status===401&&tok){tok='';localStorage.removeItem('t');render()}if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
+ const d=await r.json().catch(()=>({}));
+ if(r.status===401&&tok){signOut();render()}
+ if(r.status===403&&d.banned){signOut();banMsg=d.error;render()}
+ if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
 function go(v){view=v;location.hash=v;render()}addEventListener('hashchange',()=>{view=location.hash.slice(1)||'rooms';render()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pollTick)pollTick()});
 function board(rows,o){
  const R=x=>x.ratings[mode]??-1,G=x=>o.gain?x.gain[mode].w:0;
  rows=rows.slice().sort((a,b)=>sort==='wins'&&o.gain?G(b)-G(a)||R(b)-R(a):R(b)-R(a));
@@ -83,18 +89,51 @@ async function mailView(m){
  $('#ms').onclick=async()=>{try{const r=await api('mail/send',{to:[...mailTo],text:$('#mt').value});$('#mt').value='';mailTo.clear();drawChips($('#mchips'),us.users,mailTo);$('#mm').textContent='Sent to '+r.sent.join(', ')}catch(e){$('#mm').textContent=e.message}};
  if(d.unread)api('mail/read',{}).catch(()=>{});
 }
+async function feedbackView(m){
+ const us=await api('users');
+ m.innerHTML=`<div class="card"><h2>Send feedback</h2><div class="row"><select id="fk"><option value="suggestion">Suggestion</option><option value="bug">Bug report</option><option value="player">Report a player</option></select>
+  <select id="ft" style="display:none">${us.users.map(n=>`<option>${esc(n)}</option>`).join('')}</select></div>
+  <textarea id="fx" rows="4" maxlength="1000" placeholder="Tell us what’s on your mind. For a player report, say what happened." style="margin-top:8px"></textarea>
+  <div style="margin-top:8px"><button id="fs">Send</button> <span id="fm" class="m"></span></div>
+  <p class="m" style="font-size:.85rem;margin:10px 0 0">Reports go to the site admin. Sending false reports can get you banned.</p></div>`;
+ $('#fk').onchange=e=>{$('#ft').style.display=e.target.value==='player'?'':'none'};
+ $('#fs').onclick=async()=>{const k=$('#fk').value;try{await api('report',{kind:k,target:k==='player'?$('#ft').value:'',text:$('#fx').value});$('#fx').value='';$('#fm').textContent='Sent. Thank you!'}catch(e){$('#fm').textContent=e.message}};
+}
+async function adminView(m){
+ const d=await api('admin/overview'),open=d.reports.filter(r=>r.status!=='done');
+ m.innerHTML=`<div class="card"><h2>Admin</h2><p class="m" style="margin:0">${d.users.length} users · ${d.rooms.length} rooms · ${open.length} open reports · ${d.bans.length} banned</p></div>
+ <div class="card"><h2>Reports &amp; feedback</h2>${d.reports.map(r=>`<div class="it" style="align-items:flex-start;${r.status==='done'?'opacity:.55':''}"><span class="msg"><b>${esc(r.kind)}</b> from ${esc(r.from)}${r.target?` → <b>${esc(r.target)}</b>`:''} <span class="m">· ${ago(r.t)}${r.status==='done'?' · resolved':''}</span><br>${esc(r.text)}</span><span style="white-space:nowrap">${r.target&&r.status!=='done'?`<button class="r s" data-bn="${esc(r.target)}">Ban</button> `:''}${r.status!=='done'?`<button class="o s" data-rr="${r.id}">Resolve</button> `:''}<button class="o s" data-rd="${r.id}">Delete</button></span></div>`).join('')||'<p class="m">Nothing yet.</p>'}</div>
+ <div class="card"><h2>Users</h2>${d.users.sort((a,b)=>a.u.localeCompare(b.u)).map(x=>`<div class="it"><span>${esc(x.u)} <span class="m">· joined ${ago(x.at)}</span>${x.banned?'<span class="tag" style="background:var(--loss)">banned</span>':''}</span>${x.banned?`<button class="o s" data-ub="${esc(x.u)}">Unban</button>`:`<button class="r s" data-bn="${esc(x.u)}">Ban</button>`}</div>`).join('')||'<p class="m">No users.</p>'}</div>
+ <div class="card"><h2>Rooms</h2>${d.rooms.map(r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.pub?'public':'private'} · ${r.n} players · owner ${esc(r.owner)}</span></span><span style="white-space:nowrap"><button class="o s" data-ch="${r.id}">Chat</button> <button class="r s" data-rm="${r.id}">Delete</button></span></div>`).join('')||'<p class="m">No rooms.</p>'}<div id="achat"></div></div>
+ ${d.bans.length?`<div class="card"><h2>Ban list</h2>${d.bans.map(x=>`<div class="it"><span>${esc(x.u)} <span class="m">· ${ago(x.t)}${x.reason?' · '+esc(x.reason):''}</span></span><button class="o s" data-ub="${esc(x.u)}">Unban</button></div>`).join('')}</div>`:''}`;
+ const q=(sel,fn)=>m.querySelectorAll(sel).forEach(fn);
+ q('[data-bn]',b=>b.onclick=()=>{const r=prompt('Ban '+b.dataset.bn+'? Reason (optional):');if(r===null)return;act('admin/ban',{u:b.dataset.bn,reason:r},render)});
+ q('[data-ub]',b=>b.onclick=()=>act('admin/unban',{u:b.dataset.ub},render,'Unban '+b.dataset.ub+'?'));
+ q('[data-rr]',b=>b.onclick=()=>act('admin/report',{id:b.dataset.rr,act:'done'},render));
+ q('[data-rd]',b=>b.onclick=()=>act('admin/report',{id:b.dataset.rd,act:'delete'},render,'Delete this report?'));
+ q('[data-rm]',b=>b.onclick=()=>act('admin/roomdelete',{id:b.dataset.rm},render,'Delete this room for everyone?'));
+ q('[data-ch]',b=>b.onclick=async()=>{const id=b.dataset.ch,el=$('#achat');el.innerHTML='<p class="m">Loading…</p>';
+  try{const c=await api('admin/chat/'+id);
+   el.innerHTML='<h2 style="margin:14px 0 6px">Public chat (private messages are not shown)</h2>'+(c.msgs.map(x=>`<div class="it msg"><span><b>${esc(x.from)}</b> <span class="m">· ${ago(x.t)}</span><br>${esc(x.text)}</span><button class="o s" data-cd="${x.id}">Delete</button></div>`).join('')||'<p class="m">No messages.</p>');
+   el.querySelectorAll('[data-cd]').forEach(x=>x.onclick=()=>act('admin/chatdelete',{room:id,id:x.dataset.cd},()=>b.click(),'Delete this message?'))
+  }catch(e){el.innerHTML=`<span class="l">${esc(e.message)}</span>`}});
+}
 async function render(){
  const m=$('#main');
- if(poll&&tok){clearInterval(poll);poll=null}
+ if(poll&&tok){clearInterval(poll);poll=null;pollTick=null}
  if(chatPoll){clearInterval(chatPoll);chatPoll=null}
+ if(tok&&isAdmin===null){try{isAdmin=!!(await api('me')).admin}catch(e){isAdmin=false}}
  $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
- if($('#out'))$('#out').onclick=()=>{tok='';localStorage.removeItem('t');render()};
- $('#nav').innerHTML=tok?[['rooms','Rooms'],['mail','Mailbox'],['global','Global ratings']].map(([k,t])=>`<button class="${view===k||(k==='rooms'&&/^[rt]-/.test(view))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
+ if($('#out'))$('#out').onclick=()=>{signOut();render()};
+ const tabs=[['rooms','Rooms'],['mail','Mailbox'],['global','Global ratings'],['feedback','Feedback']];if(isAdmin)tabs.push(['admin','Admin']);
+ $('#nav').innerHTML=tok?tabs.map(([k,t])=>`<button class="${view===k||(k==='rooms'&&/^[rt]-/.test(view))?'on':'o'}" data-v="${k}">${t}</button>`).join(''):'';
  $('#nav').querySelectorAll('button').forEach(b=>b.onclick=()=>go(b.dataset.v));
  if(!tok)return login(m);
  if(view!=='mail')api('mail').then(d=>{const b=document.querySelector('[data-v=mail]');if(b&&d.unread)b.textContent='Mailbox ('+d.unread+')'}).catch(()=>{});
  try{
  if(view==='mail')return await mailView(m);
+ if(view==='feedback')return await feedbackView(m);
+ if(view==='admin'&&isAdmin)return await adminView(m);
  if(view==='global'){m.innerHTML='<div class="card"><p class="m">Loading…</p></div>';const d=await api('global');
   m.innerHTML=`<div class="card"><h2>Everyone signed in</h2>${controls(0)}${board(d.rows,{})}</div>`;bindCtl();return}
  if(view.startsWith('t-')){const [,rid,tid]=view.split('-');const d=await api(`rooms/${rid}/tournaments/${tid}`),t=d.t,P=`rooms/${rid}/tournaments/${tid}/`;
@@ -147,22 +186,23 @@ function login(m){
  if(pend&&Date.now()-pend.t>36e5)pend=null;
  m.innerHTML=`<div class="card"><h2>Sign in with your chess.com account</h2><p class="m">Enter your username. We’ll give you a short code to paste into the Location field of your chess.com profile, which proves the account is yours.</p><div class="row"><input id="un" placeholder="chess.com username" value="${esc(pend?pend.u:'')}"><button id="go">Get code</button></div><p id="er" class="l"></p><div id="st2"></div></div>`;
  const er=t=>{$('#er').textContent=t};
- const stop=()=>{if(poll){clearInterval(poll);poll=null}};
+ if(banMsg){er(banMsg);banMsg=''}
+ const stop=()=>{if(poll){clearInterval(poll);poll=null}pollTick=null};
  function step2(u,code){
-  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below. We’ll keep checking and sign you in automatically.</p><button id="vf">I’ve saved it</button><p id="ln" class="m"></p>`;
+  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below. We’ll keep checking and sign you in automatically.</p><p class="warn"><b>Important:</b> once you’ve tapped the button, stay on this page. Don’t switch tabs or apps, or the check pauses until you come back.</p><button id="vf">I’ve saved it</button><p id="ln" class="m"></p>`;
   const reset=t=>{$('#vf').disabled=false;$('#vf').textContent=t||'I’ve saved it'};
   $('#vf').onclick=()=>{
    stop();const t0=Date.now();let busy=false;$('#vf').disabled=true;$('#vf').textContent='Linking…';er('');
    const tick=async()=>{
     if(busy)return;busy=true;const sec=Math.round((Date.now()-t0)/1000);
-    $('#ln').textContent=`Linking… checking chess.com (${sec}s). You’ll be signed in as soon as your code shows up, usually under 2 minutes.`;
-    try{const v=await api('verify',{username:u});stop();localStorage.removeItem('pend');tok=v.token;user=v.username;localStorage.setItem('t',tok);localStorage.setItem('u',user);render();return}
+    $('#ln').textContent=`Linking… checking chess.com (${sec}s). Stay on this page. You’ll be signed in as soon as your code shows up, usually under 2 minutes.`;
+    try{const v=await api('verify',{username:u});stop();localStorage.removeItem('pend');tok=v.token;user=v.username;isAdmin=null;localStorage.setItem('t',tok);localStorage.setItem('u',user);render();return}
     catch(e){
-     if(/expired/i.test(e.message)){stop();localStorage.removeItem('pend');er(e.message);$('#ln').textContent='';reset();busy=false;return}
+     if(/expired|banned/i.test(e.message)){stop();localStorage.removeItem('pend');er(e.message);$('#ln').textContent='';reset();busy=false;return}
      if(sec>300){stop();$('#ln').textContent='Still not showing up. Check that your Location saved correctly on chess.com, then try again.';reset('Try again');busy=false;return}
     }
     busy=false};
-   tick();poll=setInterval(tick,8000)};
+   pollTick=tick;tick();poll=setInterval(tick,8000)};
  }
  if(pend)step2(pend.u,pend.code);
  $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
