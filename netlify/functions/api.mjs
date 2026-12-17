@@ -11,6 +11,9 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 const okLink = (l) => (/^https:\/\/(www\.)?chess\.com\//.test(String(l || "")) ? l : "");
 const clip = (t, n) => String(t || "").trim().slice(0, n);
 const pick = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map(U))].filter(Boolean).slice(0, 10);
+const ADMIN = () => "oghotdogking";
+const banned = (u) => S().get("bans/" + u, { type: "json" });
+const banSet = async () => new Set((await S().list({ prefix: "bans/" })).blobs.map(x => x.key.slice(5)));
 
 async function cc(path) {
   try { const r = await fetch("https://api.chess.com/pub/player/" + path, UA); return r.ok ? r.json() : null; } catch { return null; }
@@ -63,6 +66,13 @@ async function allRooms() {
   const s = S(), { blobs } = await s.list({ prefix: "rooms/" });
   return (await Promise.all(blobs.map(b => s.get(b.key, { type: "json" })))).filter(Boolean);
 }
+async function purge(t) {
+  for (const r of await allRooms()) {
+    if (!r.members[t]) continue;
+    delete r.members[t]; (r.tours || []).forEach(x => { x.players = x.players.filter(q => q !== t); });
+    await save(r);
+  }
+}
 async function monthGames(u, y, m) {
   const s = S(), k = `arch/${u}/${y}-${m}`, c = await s.get(k, { type: "json" });
   if (c && Date.now() - c.t < 300000) return c.g;
@@ -83,12 +93,14 @@ export default async (req) => {
   if (route === "POST claim") {
     const u = U(body.username);
     if (!u || !(await cc(u))) return J({ error: "No chess.com account with that username." }, 404);
+    if (await banned(u)) return J({ error: "This account has been banned." }, 403);
     const code = "RR-" + rnd(3).toUpperCase();
     await s.setJSON("pending/" + u, { code, t: Date.now() });
     return J({ code });
   }
   if (route === "POST verify") {
     const u = U(body.username), pend = await s.get("pending/" + u, { type: "json" });
+    if (await banned(u)) return J({ error: "This account has been banned." }, 403);
     if (!pend || Date.now() - pend.t > 3600000) return J({ error: "Code expired. Start again." }, 400);
     const pr = await cc(u);
     if (!pr || !String(pr.location || "").includes(pend.code))
@@ -100,24 +112,79 @@ export default async (req) => {
     return J({ token, username: pr.username });
   }
   const u = await me(req);
-  if (route === "GET me") return u ? J({ username: u }) : J({ error: "Not signed in" }, 401);
+  if (u && (await banned(u))) return J({ error: "Your account has been banned.", banned: 1 }, 403);
+  if (route === "GET me") return u ? J({ username: u, admin: !!ADMIN() && u === ADMIN() }) : J({ error: "Not signed in" }, 401);
 
   if (route === "GET global") {
-    const { blobs } = await s.list({ prefix: "users/" });
+    const [{ blobs }, bn] = await Promise.all([s.list({ prefix: "users/" }), banSet()]);
     const rows = await Promise.all(blobs.slice(0, 60).map(async x => {
-      const usr = await s.get(x.key, { type: "json" }); if (!usr) return null;
+      const usr = await s.get(x.key, { type: "json" }); if (!usr || bn.has(usr.u)) return null;
       const st = await stats(usr.u); return st ? { u: usr.name, ratings: st.ratings, rec: st.rec } : null;
     }));
     return J({ rows: rows.filter(Boolean) });
   }
   if (!u) return J({ error: "Sign in with chess.com first." }, 401);
 
-  // People you can message
   if (route === "GET users") {
-    const { blobs } = await s.list({ prefix: "users/" });
+    const [{ blobs }, bn] = await Promise.all([s.list({ prefix: "users/" }), banSet()]);
     const us = await Promise.all(blobs.slice(0, 200).map(x => s.get(x.key, { type: "json" })));
-    return J({ users: us.filter(x => x && x.u !== u).map(x => x.u).sort() });
+    return J({ users: us.filter(x => x && x.u !== u && !bn.has(x.u)).map(x => x.u).sort() });
   }
+
+  // Suggestions, bug reports and player reports
+  if (route === "POST report") {
+    const kind = ["suggestion", "bug", "player"].includes(body.kind) ? body.kind : "suggestion";
+    const text = clip(body.text, 1000), target = kind === "player" ? U(body.target) : "";
+    if (!text || (kind === "player" && !target)) return J({ error: "Fill in the details first." }, 400);
+    const rk = "rl/" + u, arr = ((await s.get(rk, { type: "json" })) || []).filter(t => Date.now() - t < 36e5);
+    if (arr.length >= 5) return J({ error: "You've sent a few already. Try again in a bit." }, 429);
+    arr.push(Date.now()); await s.setJSON(rk, arr);
+    const id = rnd(4);
+    await s.setJSON("reports/" + id, { id, kind, from: u, target, text, t: Date.now(), status: "open" });
+    return J({ ok: 1 });
+  }
+
+  // Admin panel (only the account named in ADMIN)
+  if (a === "admin") {
+    if (!ADMIN() || u !== ADMIN()) return J({ error: "Not allowed." }, 403);
+    if (M === "GET" && b === "overview") {
+      const [us, rl, rp, bn] = await Promise.all([s.list({ prefix: "users/" }), allRooms(), s.list({ prefix: "reports/" }), s.list({ prefix: "bans/" })]);
+      const bset = new Set(bn.blobs.map(x => x.key.slice(5)));
+      const users = (await Promise.all(us.blobs.slice(0, 300).map(x => s.get(x.key, { type: "json" })))).filter(Boolean).map(x => ({ u: x.u, at: x.at, banned: bset.has(x.u) }));
+      const reports = (await Promise.all(rp.blobs.slice(0, 300).map(x => s.get(x.key, { type: "json" })))).filter(Boolean).sort((x, y) => y.t - x.t);
+      const bans = await Promise.all(bn.blobs.map(async x => ({ u: x.key.slice(5), ...((await s.get(x.key, { type: "json" })) || {}) })));
+      return J({ users, reports, bans, rooms: rl.map(r => ({ id: r.id, name: r.name, pub: r.pub, n: Object.keys(r.members).length, owner: r.owner })) });
+    }
+    if (M === "POST" && b === "ban") {
+      const t = U(body.u);
+      if (!t || t === ADMIN()) return J({ error: "Can't ban that account." }, 400);
+      await s.setJSON("bans/" + t, { t: Date.now(), reason: clip(body.reason, 200) });
+      await purge(t); return J({ ok: 1 });
+    }
+    if (M === "POST" && b === "unban") { await s.delete("bans/" + U(body.u)); return J({ ok: 1 }); }
+    if (M === "POST" && b === "report") {
+      const id = String(body.id || "").replace(/[^a-z0-9]/g, "");
+      if (body.act === "delete") { await s.delete("reports/" + id); return J({ ok: 1 }); }
+      const r = await s.get("reports/" + id, { type: "json" });
+      if (r) { r.status = "done"; await s.setJSON("reports/" + id, r); }
+      return J({ ok: 1 });
+    }
+    if (M === "POST" && b === "roomdelete") {
+      const id = String(body.id || "").replace(/[^a-z0-9]/g, "");
+      await s.delete("rooms/" + id); await s.delete("chat/" + id); return J({ ok: 1 });
+    }
+    if (M === "GET" && b === "chat") {
+      const all = (await s.get("chat/" + String(c || "").replace(/[^a-z0-9]/g, ""), { type: "json" })) || [];
+      return J({ msgs: all.filter(x => !x.to || !x.to.length).slice(-100) });
+    }
+    if (M === "POST" && b === "chatdelete") {
+      const k = "chat/" + String(body.room || "").replace(/[^a-z0-9]/g, "");
+      const all = (await s.get(k, { type: "json" })) || [];
+      await s.setJSON(k, all.filter(x => x.id !== body.id)); return J({ ok: 1 });
+    }
+    return J({ error: "Not found" }, 404);
+  }
+
   // Mailbox
   if (a === "mail") {
     const k = "mail/" + u, box = (await s.get(k, { type: "json" })) || [];
@@ -125,9 +192,9 @@ export default async (req) => {
     if (M === "POST" && b === "send") {
       const text = clip(body.text, 1000), to = pick(body.to).filter(x => x !== u);
       if (!text || !to.length) return J({ error: "Pick at least one person and write a message." }, 400);
-      const sent = [];
+      const bn = await banSet(), sent = [];
       for (const r of to) {
-        if (!(await s.get("users/" + r, { type: "json" }))) continue;
+        if (bn.has(r) || !(await s.get("users/" + r, { type: "json" }))) continue;
         const kk = "mail/" + r, bx = (await s.get(kk, { type: "json" })) || [];
         bx.push({ id: rnd(4), from: u, to, text, t: Date.now(), read: false });
         await s.setJSON(kk, bx.slice(-100)); sent.push(r);
@@ -178,7 +245,6 @@ export default async (req) => {
       if (owner || !member) return J({ error: "Owners must delete the room instead." }, 400);
       delete room.members[u]; drop(u); await save(room); return J({ ok: 1 });
     }
-    // Room chat: to everyone, or only to chosen members
     if (c === "chat") {
       if (!member) return J({ error: "Join the room first." }, 403);
       const k = "chat/" + room.id, all = (await s.get(k, { type: "json" })) || [];
