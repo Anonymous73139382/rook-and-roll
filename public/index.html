@@ -30,7 +30,9 @@ code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{c
 <div class="wrap"><header><h1>♞ Rook &amp; Roll</h1><div id="who"></div></header><nav id="nav"></nav><main id="main"></main>
 <p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
-const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,pollTick=null,chatPoll=null,chatTo=new Set(),mailTo=new Set(),isAdmin=null,banMsg='';
+// How often things refresh, in milliseconds (5000 = every 5 seconds).
+const LINK_MS=5000,CHAT_MS=5000,MAIL_MS=5000;
+const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,pollTick=null,chatPoll=null,mailPoll=null,chatTo=new Set(),mailTo=new Set(),isAdmin=null,banMsg='',chatSig='',chatBusy=false;
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=t=>new Date(t).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
@@ -44,6 +46,8 @@ async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POS
  if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
 function go(v){view=v;location.hash=v;render()}addEventListener('hashchange',()=>{view=location.hash.slice(1)||'rooms';render()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pollTick)pollTick()});
+// Unread count on the Mailbox tab while you are on other pages
+setInterval(()=>{if(!tok||document.hidden||view==='mail')return;api('mail').then(d=>{const b=document.querySelector('[data-v=mail]');if(b)b.textContent=d.unread?'Mailbox ('+d.unread+')':'Mailbox'}).catch(()=>{})},MAIL_MS);
 function board(rows,o){
  const R=x=>x.ratings[mode]??-1,G=x=>o.gain?x.gain[mode].w:0;
  rows=rows.slice().sort((a,b)=>sort==='wins'&&o.gain?G(b)-G(a)||R(b)-R(a):R(b)-R(a));
@@ -66,28 +70,42 @@ async function loadAct(id){
 }
 let chatNames=[];
 async function loadChat(id,first){
- const box=$('#msgs');if(!box)return;
+ const box=$('#msgs');if(!box||chatBusy)return;chatBusy=true;
  try{const d=await api(`rooms/${id}/chat`);
-  if(first){chatNames=d.members;drawChips($('#chips'),chatNames,chatTo)}
-  const atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-40;
-  box.innerHTML=d.msgs.map(x=>`<div class="it msg" style="align-items:flex-start"><span><b>${esc(x.from)}</b>${x.to&&x.to.length?` <span class="m">→ ${x.to.map(esc).join(', ')} (private)</span>`:''}<br>${esc(x.text)}</span><span class="m" style="font-size:.8rem;white-space:nowrap">${ago(x.t)}</span></div>`).join('')||'<p class="m">No messages yet. Say hi!</p>';
-  if(first||atEnd)box.scrollTop=box.scrollHeight;
- }catch(e){box.innerHTML=`<span class="l">${esc(e.message)}</span>`}
+  if(first){chatNames=d.members;drawChips($('#chips'),chatNames,chatTo);chatSig=''}
+  const sig=d.msgs.map(x=>x.id).join(',');
+  if(sig!==chatSig||first){
+   chatSig=sig;
+   const atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-40;
+   box.innerHTML=d.msgs.map(x=>`<div class="it msg" style="align-items:flex-start"><span><b>${esc(x.from)}</b>${x.to&&x.to.length?` <span class="m">→ ${x.to.map(esc).join(', ')} (private)</span>`:''}<br>${esc(x.text)}</span><span class="m" style="font-size:.8rem;white-space:nowrap">${ago(x.t)}</span></div>`).join('')||'<p class="m">No messages yet. Say hi!</p>';
+   if(first||atEnd)box.scrollTop=box.scrollHeight;
+  }
+ }catch(e){if(first)box.innerHTML=`<span class="l">${esc(e.message)}</span>`}
+ chatBusy=false
 }
 async function sendChat(id){
  const i=$('#ct'),text=i.value.trim();if(!text)return;i.disabled=true;
- try{await api(`rooms/${id}/chat`,{text,to:[...chatTo]});i.value='';await loadChat(id,false);$('#msgs').scrollTop=1e9}catch(e){alert(e.message)}
+ try{await api(`rooms/${id}/chat`,{text,to:[...chatTo]});i.value='';chatBusy=false;await loadChat(id,false);$('#msgs').scrollTop=1e9}catch(e){alert(e.message)}
  i.disabled=false;i.focus()}
 async function mailView(m){
- const [d,us]=await Promise.all([api('mail'),api('users')]);
+ const us=await api('users');
  m.innerHTML=`<div class="card"><h2>New message</h2><label>To (tap names; you can pick several)</label><div class="chips" id="mchips"></div>
   <textarea id="mt" rows="3" maxlength="1000" placeholder="Write a message…"></textarea><div style="margin-top:8px"><button id="ms">Send</button> <span id="mm" class="m"></span></div></div>
-  <div class="card"><h2>Inbox${d.unread?` <span class="tag">${d.unread} new</span>`:''}</h2>${d.msgs.map(x=>`<div class="it" style="align-items:flex-start"><span class="msg"><b>${esc(x.from)}</b> ${x.read?'':'<span class="tag">new</span> '}<span class="m">· ${ago(x.t)}${x.to.length>1?' · sent to '+x.to.map(esc).join(', '):''}</span><br>${esc(x.text)}</span><span style="white-space:nowrap"><button class="o s" data-rp="${esc(x.from)}">Reply</button> <button class="o s" data-dl="${x.id}">Delete</button></span></div>`).join('')||'<p class="m">Your inbox is empty.</p>'}</div>`;
+  <div class="card" id="inbox"><p class="m">Loading…</p></div>`;
  drawChips($('#mchips'),us.users,mailTo);
- m.querySelectorAll('[data-rp]').forEach(b=>b.onclick=()=>{mailTo=new Set([b.dataset.rp]);drawChips($('#mchips'),us.users,mailTo);$('#mt').focus();scrollTo(0,0)});
- m.querySelectorAll('[data-dl]').forEach(b=>b.onclick=()=>act('mail/delete',{id:b.dataset.dl},render));
+ let sig=null,busy=false;
+ const draw=d=>{
+  $('#inbox').innerHTML=`<h2>Inbox${d.unread?` <span class="tag">${d.unread} new</span>`:''}</h2>`+(d.msgs.map(x=>`<div class="it" style="align-items:flex-start"><span class="msg"><b>${esc(x.from)}</b> ${x.read?'':'<span class="tag">new</span> '}<span class="m">· ${ago(x.t)}${x.to.length>1?' · sent to '+x.to.map(esc).join(', '):''}</span><br>${esc(x.text)}</span><span style="white-space:nowrap"><button class="o s" data-rp="${esc(x.from)}">Reply</button> <button class="o s" data-dl="${x.id}">Delete</button></span></div>`).join('')||'<p class="m">Your inbox is empty.</p>');
+  $('#inbox').querySelectorAll('[data-rp]').forEach(b=>b.onclick=()=>{mailTo=new Set([b.dataset.rp]);drawChips($('#mchips'),us.users,mailTo);$('#mt').focus();scrollTo(0,0)});
+  $('#inbox').querySelectorAll('[data-dl]').forEach(b=>b.onclick=()=>act('mail/delete',{id:b.dataset.dl},()=>{sig=null;refresh()}));
+ };
+ const refresh=async()=>{
+  if(busy||document.hidden||!$('#inbox'))return;busy=true;
+  try{const d=await api('mail'),s=d.msgs.map(x=>x.id).join(',');
+   if(s!==sig){sig=s;draw(d);if(d.unread)api('mail/read',{}).catch(()=>{})}}catch(e){}
+  busy=false};
+ await refresh();mailPoll=setInterval(refresh,MAIL_MS);
  $('#ms').onclick=async()=>{try{const r=await api('mail/send',{to:[...mailTo],text:$('#mt').value});$('#mt').value='';mailTo.clear();drawChips($('#mchips'),us.users,mailTo);$('#mm').textContent='Sent to '+r.sent.join(', ')}catch(e){$('#mm').textContent=e.message}};
- if(d.unread)api('mail/read',{}).catch(()=>{});
 }
 async function feedbackView(m){
  const us=await api('users');
@@ -122,6 +140,8 @@ async function render(){
  const m=$('#main');
  if(poll&&tok){clearInterval(poll);poll=null;pollTick=null}
  if(chatPoll){clearInterval(chatPoll);chatPoll=null}
+ if(mailPoll){clearInterval(mailPoll);mailPoll=null}
+ chatBusy=false;
  if(tok&&isAdmin===null){try{isAdmin=!!(await api('me')).admin}catch(e){isAdmin=false}}
  $('#who').innerHTML=tok?`<span class="m">${esc(user)}</span> <button class="o" id="out">Sign out</button>`:'';
  if($('#out'))$('#out').onclick=()=>{signOut();render()};
@@ -168,7 +188,7 @@ async function render(){
   if($('#lvr'))$('#lvr').onclick=()=>act(`rooms/${id}/leave`,0,()=>go('rooms'),'Leave this room?');
   if($('#tm'))$('#tm').onclick=async()=>{try{const t=await api(`rooms/${id}/tournaments`,{name:$('#tn').value,tc:$('#tt').value,start:new Date($('#ts').value).getTime(),end:new Date($('#te').value).getTime(),link:$('#tl').value});go(`t-${id}-${t.id}`)}catch(e){alert(e.message)}};
   $('#ra').onclick=()=>loadAct(id);loadAct(id);
-  if($('#msgs')){chatTo=new Set();loadChat(id,true);$('#cs').onclick=()=>sendChat(id);$('#ct').onkeydown=e=>{if(e.key==='Enter')sendChat(id)};chatPoll=setInterval(()=>loadChat(id,false),10000)}
+  if($('#msgs')){chatTo=new Set();loadChat(id,true);$('#cs').onclick=()=>sendChat(id);$('#ct').onkeydown=e=>{if(e.key==='Enter')sendChat(id)};chatPoll=setInterval(()=>{if(!document.hidden)loadChat(id,false)},CHAT_MS)}
   return}
  const d=await api('rooms');const li=r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.n} players${r.pub?'':' · private'}</span></span><button class="o" data-o="${r.id}">Open</button></div>`;
  m.innerHTML=`<div class="card"><h2>New room</h2><div class="row"><input id="rn" placeholder="Room name"><select id="rv"><option value="1">Public</option><option value="">Private (join code)</option></select><button id="mk">Create</button></div></div>
@@ -202,7 +222,7 @@ function login(m){
      if(sec>300){stop();$('#ln').textContent='Still not showing up. Check that your Location saved correctly on chess.com, then try again.';reset('Try again');busy=false;return}
     }
     busy=false};
-   pollTick=tick;tick();poll=setInterval(tick,8000)};
+   pollTick=tick;tick();poll=setInterval(tick,LINK_MS)};
  }
  if(pend)step2(pend.u,pend.code);
  $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
