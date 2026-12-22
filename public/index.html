@@ -16,6 +16,7 @@ button.o{background:none;color:var(--ink);border:1px solid var(--line)}button.on
 button.s{padding:3px 10px;font-size:.85rem}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--g);outline-offset:2px}
 input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%}
+input[type=checkbox]{width:auto;transform:scale(1.3)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;margin-bottom:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1 1 150px}nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
@@ -31,7 +32,7 @@ code{background:var(--bg);padding:2px 8px;border-radius:4px;font-size:1.1rem}a{c
 <p class="m" style="font-size:.85rem">Ratings, records, tournament games and activity come directly from chess.com and refresh every few minutes. Nothing here can be typed in.</p></div>
 <script>
 // How often things refresh, in milliseconds (5000 = every 5 seconds).
-const LINK_MS=8000,CHAT_MS=8000,MAIL_MS=8000;
+const LINK_MS=8000,CHAT_MS=5000,MAIL_MS=5000;
 const $=s=>document.querySelector(s);let tok=localStorage.getItem('t')||'',user=localStorage.getItem('u')||'',view=location.hash.slice(1)||'rooms',mode='rapid',sort='rating',poll=null,pollTick=null,chatPoll=null,mailPoll=null,chatTo=new Set(),mailTo=new Set(),isAdmin=null,banMsg='',chatSig='',chatBusy=false;
 const MODES=['rapid','blitz','bullet','daily'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -49,10 +50,11 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pollTick)
 // Unread count on the Mailbox tab while you are on other pages
 setInterval(()=>{if(!tok||document.hidden||view==='mail')return;api('mail').then(d=>{const b=document.querySelector('[data-v=mail]');if(b)b.textContent=d.unread?'Mailbox ('+d.unread+')':'Mailbox'}).catch(()=>{})},MAIL_MS);
 function board(rows,o){
- const R=x=>x.ratings[mode]??-1,G=x=>o.gain?x.gain[mode].w:0;
+ const R=x=>x.ratings[mode]??-1,G=x=>o.gain&&x.gain&&x.gain[mode]?x.gain[mode].w:0;
  rows=rows.slice().sort((a,b)=>sort==='wins'&&o.gain?G(b)-G(a)||R(b)-R(a):R(b)-R(a));
  return `<div class="sc"><table><tr><th>#</th><th>Player</th><th>${mode} rating</th><th>${mode} W</th><th>L</th><th>D</th>${o.gain?`<th>Since joining</th>`:''}${o.kick?'<th></th>':''}</tr>`+
- rows.map((x,i)=>{const r=x.rec[mode];return `<tr><td>${i+1}</td><td><a href="https://www.chess.com/member/${encodeURIComponent(x.u)}" target="_blank" rel="noopener">${esc(x.u)}</a></td><td><b>${x.ratings[mode]??'–'}</b></td><td class="w">${r.w}</td><td class="l">${r.l}</td><td>${r.d}</td>${o.gain?`<td>+${x.gain[mode].w} / −${x.gain[mode].l}</td>`:''}${o.kick?`<td>${x.u!==o.owner?`<button class="o s" data-k="${esc(x.u)}">Remove</button>`:'<span class="m">owner</span>'}</td>`:''}</tr>`}).join('')+'</table></div>'}
+ rows.map((x,i)=>{const r=x.rec[mode],hd=x.hid&&x.hid[mode],rt=x.ratings[mode],rat=rt??(hd&&hd.r?'hidden':'–'),gn=x.gain&&x.gain[mode];
+  return `<tr><td>${i+1}</td><td><a href="https://www.chess.com/member/${encodeURIComponent(x.u)}" target="_blank" rel="noopener">${esc(x.u)}</a>${isAdmin&&hd&&(hd.r||hd.s)?' 🙈':''}</td><td><b>${rat}</b></td>${r?`<td class="w">${r.w}</td><td class="l">${r.l}</td><td>${r.d}</td>`:'<td colspan="3" class="m">hidden</td>'}${o.gain?`<td>${gn?`+${gn.w} / −${gn.l}`:'<span class="m">hidden</span>'}</td>`:''}${o.kick?`<td>${x.u!==o.owner?`<button class="o s" data-k="${esc(x.u)}">Remove</button>`:'<span class="m">owner</span>'}</td>`:''}</tr>`}).join('')+'</table></div>'}
 function controls(g){return `<div class="row" style="margin-bottom:10px"><select id="md">${MODES.map(m=>`<option ${m===mode?'selected':''}>${m}</option>`).join('')}</select>${g?`<select id="so"><option value="rating" ${sort==='rating'?'selected':''}>Rank by rating</option><option value="wins" ${sort==='wins'?'selected':''}>Rank by wins since joining</option></select>`:''}</div>`}
 function bindCtl(){$('#md').onchange=e=>{mode=e.target.value;render()};if($('#so'))$('#so').onchange=e=>{sort=e.target.value;render()}}
 async function act(path,body,next,ask){if(ask&&!confirm(ask))return;try{await api(path,body||{});next()}catch(e){alert(e.message)}}
@@ -117,14 +119,31 @@ async function feedbackView(m){
  $('#fk').onchange=e=>{$('#ft').style.display=e.target.value==='player'?'':'none'};
  $('#fs').onclick=async()=>{const k=$('#fk').value;try{await api('report',{kind:k,target:k==='player'?$('#ft').value:'',text:$('#fx').value});$('#fx').value='';$('#fm').textContent='Sent. Thank you!'}catch(e){$('#fm').textContent=e.message}};
 }
+// Admin: choose which of a player's scores to cover up, per game type
+function hidePanel(el,u,h){
+ el.innerHTML=`<div class="sc"><table><tr><th>Game type</th><th>Hide rating</th><th>Hide W/L/D</th></tr>${MODES.map(md=>`<tr><td>${md}</td><td><input type="checkbox" data-m="${md}" data-w="r" ${h[md]&&h[md].r?'checked':''}></td><td><input type="checkbox" data-m="${md}" data-w="s" ${h[md]&&h[md].s?'checked':''}></td></tr>`).join('')}</table></div>
+  <div class="row" style="margin-top:8px"><button class="r s" data-all="1">Hide everything</button><button class="o s" data-all="0">Show everything</button></div><p class="m hm" style="margin:6px 0 0;font-size:.85rem"></p>`;
+ const note=t=>{const n=el.querySelector('.hm');if(n)n.textContent=t};
+ el.querySelectorAll('input').forEach(i=>i.onchange=async()=>{
+  try{await api('admin/hide',{u,mode:i.dataset.m,what:i.dataset.w,on:i.checked});
+   h[i.dataset.m]=h[i.dataset.m]||{};h[i.dataset.m][i.dataset.w]=i.checked;note('Saved')}
+  catch(e){i.checked=!i.checked;note(e.message)}});
+ el.querySelectorAll('[data-all]').forEach(b=>b.onclick=async()=>{
+  const on=b.dataset.all==='1';
+  try{await api('admin/hide',{u,mode:'all',what:'both',on});
+   MODES.forEach(md=>{if(on)h[md]={r:true,s:true};else delete h[md]});hidePanel(el,u,h);note('Saved')}
+  catch(e){note(e.message)}});
+}
 async function adminView(m){
  const d=await api('admin/overview'),open=d.reports.filter(r=>r.status!=='done');
  m.innerHTML=`<div class="card"><h2>Admin</h2><p class="m" style="margin:0">${d.users.length} users · ${d.rooms.length} rooms · ${open.length} open reports · ${d.bans.length} banned</p></div>
  <div class="card"><h2>Reports &amp; feedback</h2>${d.reports.map(r=>`<div class="it" style="align-items:flex-start;${r.status==='done'?'opacity:.55':''}"><span class="msg"><b>${esc(r.kind)}</b> from ${esc(r.from)}${r.target?` → <b>${esc(r.target)}</b>`:''} <span class="m">· ${ago(r.t)}${r.status==='done'?' · resolved':''}</span><br>${esc(r.text)}</span><span style="white-space:nowrap">${r.target&&r.status!=='done'?`<button class="r s" data-bn="${esc(r.target)}">Ban</button> `:''}${r.status!=='done'?`<button class="o s" data-rr="${r.id}">Resolve</button> `:''}<button class="o s" data-rd="${r.id}">Delete</button></span></div>`).join('')||'<p class="m">Nothing yet.</p>'}</div>
- <div class="card"><h2>Users</h2>${d.users.sort((a,b)=>a.u.localeCompare(b.u)).map(x=>`<div class="it"><span>${esc(x.u)} <span class="m">· joined ${ago(x.at)}</span>${x.banned?'<span class="tag" style="background:var(--loss)">banned</span>':''}</span>${x.banned?`<button class="o s" data-ub="${esc(x.u)}">Unban</button>`:`<button class="r s" data-bn="${esc(x.u)}">Ban</button>`}</div>`).join('')||'<p class="m">No users.</p>'}</div>
+ <div class="card"><h2>Users</h2><p class="m" style="margin:0 0 6px;font-size:.85rem">Tap Scores to cover up a player’s rating or wins/losses on leaderboards.</p>${d.users.sort((a,b)=>a.u.localeCompare(b.u)).map(x=>`<div class="it"><span>${esc(x.u)} <span class="m">· joined ${ago(x.at)}</span>${x.banned?'<span class="tag" style="background:var(--loss)">banned</span>':''}${d.hides[x.u]?'<span class="tag" style="background:#a67c00">scores hidden</span>':''}</span><span style="white-space:nowrap"><button class="o s" data-sc="${esc(x.u)}">Scores</button> ${x.banned?`<button class="o s" data-ub="${esc(x.u)}">Unban</button>`:`<button class="r s" data-bn="${esc(x.u)}">Ban</button>`}</span></div><div id="hp-${esc(x.u)}" style="display:none;padding:8px 0;border-bottom:1px solid var(--line)"></div>`).join('')||'<p class="m">No users.</p>'}</div>
  <div class="card"><h2>Rooms</h2>${d.rooms.map(r=>`<div class="it"><span>${esc(r.name)} <span class="m">· ${r.pub?'public':'private'} · ${r.n} players · owner ${esc(r.owner)}</span></span><span style="white-space:nowrap"><button class="o s" data-ch="${r.id}">Chat</button> <button class="r s" data-rm="${r.id}">Delete</button></span></div>`).join('')||'<p class="m">No rooms.</p>'}<div id="achat"></div></div>
  ${d.bans.length?`<div class="card"><h2>Ban list</h2>${d.bans.map(x=>`<div class="it"><span>${esc(x.u)} <span class="m">· ${ago(x.t)}${x.reason?' · '+esc(x.reason):''}</span></span><button class="o s" data-ub="${esc(x.u)}">Unban</button></div>`).join('')}</div>`:''}`;
  const q=(sel,fn)=>m.querySelectorAll(sel).forEach(fn);
+ q('[data-sc]',b=>b.onclick=()=>{const u=b.dataset.sc,el=document.getElementById('hp-'+u);
+  if(el.style.display==='none'){d.hides[u]=d.hides[u]||{};hidePanel(el,u,d.hides[u]);el.style.display=''}else el.style.display='none'});
  q('[data-bn]',b=>b.onclick=()=>{const r=prompt('Ban '+b.dataset.bn+'? Reason (optional):');if(r===null)return;act('admin/ban',{u:b.dataset.bn,reason:r},render)});
  q('[data-ub]',b=>b.onclick=()=>act('admin/unban',{u:b.dataset.ub},render,'Unban '+b.dataset.ub+'?'));
  q('[data-rr]',b=>b.onclick=()=>act('admin/report',{id:b.dataset.rr,act:'done'},render));
@@ -209,23 +228,4 @@ function login(m){
  if(banMsg){er(banMsg);banMsg=''}
  const stop=()=>{if(poll){clearInterval(poll);poll=null}pollTick=null};
  function step2(u,code){
-  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below. We’ll keep checking and sign you in automatically.</p><p class="warn"><b>Important:</b> once you’ve tapped the button, stay on this page. Don’t switch tabs or apps, or the check pauses until you come back.</p><button id="vf">I’ve saved it</button><p id="ln" class="m"></p>`;
-  const reset=t=>{$('#vf').disabled=false;$('#vf').textContent=t||'I’ve saved it'};
-  $('#vf').onclick=()=>{
-   stop();const t0=Date.now();let busy=false;$('#vf').disabled=true;$('#vf').textContent='Linking…';er('');
-   const tick=async()=>{
-    if(busy)return;busy=true;const sec=Math.round((Date.now()-t0)/1000);
-    $('#ln').textContent=`Linking… checking chess.com (${sec}s). Stay on this page. You’ll be signed in as soon as your code shows up, usually under 2 minutes.`;
-    try{const v=await api('verify',{username:u});stop();localStorage.removeItem('pend');tok=v.token;user=v.username;isAdmin=null;localStorage.setItem('t',tok);localStorage.setItem('u',user);render();return}
-    catch(e){
-     if(/expired|banned/i.test(e.message)){stop();localStorage.removeItem('pend');er(e.message);$('#ln').textContent='';reset();busy=false;return}
-     if(sec>300){stop();$('#ln').textContent='Still not showing up. Check that your Location saved correctly on chess.com, then try again.';reset('Try again');busy=false;return}
-    }
-    busy=false};
-   pollTick=tick;tick();poll=setInterval(tick,LINK_MS)};
- }
- if(pend)step2(pend.u,pend.code);
- $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
-  localStorage.setItem('pend',JSON.stringify({u,code:d.code,t:Date.now()}));step2(u,d.code)}catch(e){er(e.message)}}}
-render();
-</script></body></html>
+  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below.
