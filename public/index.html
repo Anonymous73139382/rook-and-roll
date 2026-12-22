@@ -247,4 +247,27 @@ function login(m){
  $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
   localStorage.setItem('pend',JSON.stringify({u,code:d.code,t:Date.now()}));step2(u,d.code)}catch(e){er(e.message)}}}
 render();
+ function getAcc(){try{return JSON.parse(localStorage.getItem('accts')||'{}')}catch(e){return{}}}
+function setAcc(a){try{localStorage.setItem('accts',JSON.stringify(a))}catch(e){}}
+function signOut(bad){
+ if(bad&&user){const a=getAcc();delete a[user.toLowerCase()];setAcc(a)}
+ tok='';isAdmin=null;localStorage.removeItem('t')}
+async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',authorization:'Bearer '+tok},body:body?JSON.stringify(body):undefined});
+ const d=await r.json().catch(()=>({}));
+ if(r.status===401&&tok){signOut(true);render()}
+ if(r.status===403&&d.banned){signOut(true);banMsg=d.error;render()}
+ if(!r.ok)throw new Error(d.error||'Something went wrong');return d}
+setInterval(()=>{
+ if(tok&&user){const a=getAcc(),k=user.toLowerCase();if(!a[k]||a[k].t!==tok){a[k]={u:user,t:tok};setAcc(a)}return}
+ const m=$('#main');if(!m||!$('#go')||$('#quick'))return;
+ const list=Object.values(getAcc());if(!list.length)return;
+ const d=document.createElement('div');d.className='card';d.id='quick';
+ d.innerHTML='<h2>Quick sign in</h2><p class="m" style="margin:0 0 8px">Accounts already linked on this device. No code needed.</p>'+list.map(x=>`<div class="it"><b>${esc(x.u)}</b><span style="white-space:nowrap"><button data-q="${esc(x.u)}">Sign in</button> <button class="o s" data-f="${esc(x.u)}">Forget</button></span></div>`).join('')+'<p id="qe" class="l" style="margin:6px 0 0"></p>';
+ m.insertBefore(d,m.firstChild);
+ d.querySelectorAll('[data-q]').forEach(b=>b.onclick=async()=>{
+  const x=getAcc()[b.dataset.q.toLowerCase()];if(!x)return;
+  tok=x.t;user=x.u;localStorage.setItem('t',tok);localStorage.setItem('u',user);isAdmin=null;
+  try{await api('me');render()}catch(e){const q=$('#qe');if(q)q.textContent='That sign-in expired. Link the account again with a code.'}});
+ d.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{const a=getAcc();delete a[b.dataset.f.toLowerCase()];setAcc(a);d.remove()});
+},500);
 </script></body></html>
