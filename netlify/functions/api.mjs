@@ -102,8 +102,13 @@ export default async (req) => {
     const u = U(body.username), pend = await s.get("pending/" + u, { type: "json" });
     if (await banned(u)) return J({ error: "This account has been banned." }, 403);
     if (!pend || Date.now() - pend.t > 3600000) return J({ error: "Code expired. Start again." }, 400);
-    const pr = await cc(u);
-    if (!pr || !String(pr.location || "").includes(pend.code))
+    let pr = null, rl = false;
+    try {
+      const r = await fetch("https://api.chess.com/pub/player/" + u + "?_=" + Date.now(), { ...UA, cache: "no-store" });
+      if (r.status === 429) rl = true; else if (r.ok) pr = await r.json();
+    } catch {}
+    if (rl) return J({ error: "Chess.com is busy right now. Keep waiting, we'll retry." }, 429);
+    if (!pr || !String(pr.location || "").toLowerCase().includes(pend.code.toLowerCase()))
       return J({ error: "Code not found in your chess.com location yet. It can take a few minutes to appear." }, 400);
     const token = rnd(24);
     await s.setJSON("tok/" + token, { u });
