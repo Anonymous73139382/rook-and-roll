@@ -14,6 +14,22 @@ const pick = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map(U))].filte
 const ADMIN = () => "oghotdogking";
 const banned = (u) => S().get("bans/" + u, { type: "json" });
 const banSet = async () => new Set((await S().list({ prefix: "bans/" })).blobs.map(x => x.key.slice(5)));
+// Scores the admin has covered up, per player and game type: { rapid: { r: hide rating, s: hide W/L/D } }
+async function hidesAll() {
+  const s = S(), { blobs } = await s.list({ prefix: "hides/" }), o = {};
+  await Promise.all(blobs.map(async b => { o[b.key.slice(6)] = await s.get(b.key, { type: "json" }); }));
+  return o;
+}
+function mask(row, h, adm) {
+  if (!h) return row;
+  row.hid = h;
+  if (adm) return row;
+  for (const m of MODES) {
+    if (h[m] && h[m].r) row.ratings[m] = null;
+    if (h[m] && h[m].s) { row.rec[m] = null; if (row.gain) row.gain[m] = null; }
+  }
+  return row;
+}
 
 async function cc(path) {
   try { const r = await fetch("https://api.chess.com/pub/player/" + path, UA); return r.ok ? r.json() : null; } catch { return null; }
@@ -121,10 +137,11 @@ export default async (req) => {
   if (route === "GET me") return u ? J({ username: u, admin: !!ADMIN() && u === ADMIN() }) : J({ error: "Not signed in" }, 401);
 
   if (route === "GET global") {
-    const [{ blobs }, bn] = await Promise.all([s.list({ prefix: "users/" }), banSet()]);
+    const [{ blobs }, bn, hs] = await Promise.all([s.list({ prefix: "users/" }), banSet(), hidesAll()]);
+    const adm = !!u && u === ADMIN();
     const rows = await Promise.all(blobs.slice(0, 60).map(async x => {
       const usr = await s.get(x.key, { type: "json" }); if (!usr || bn.has(usr.u)) return null;
-      const st = await stats(usr.u); return st ? { u: usr.name, ratings: st.ratings, rec: st.rec } : null;
+      const st = await stats(usr.u); return st ? mask({ u: usr.name, ratings: st.ratings, rec: st.rec }, hs[usr.u], adm) : null;
     }));
     return J({ rows: rows.filter(Boolean) });
   }
@@ -153,12 +170,27 @@ export default async (req) => {
   if (a === "admin") {
     if (!ADMIN() || u !== ADMIN()) return J({ error: "Not allowed." }, 403);
     if (M === "GET" && b === "overview") {
-      const [us, rl, rp, bn] = await Promise.all([s.list({ prefix: "users/" }), allRooms(), s.list({ prefix: "reports/" }), s.list({ prefix: "bans/" })]);
+      const [us, rl, rp, bn, hides] = await Promise.all([s.list({ prefix: "users/" }), allRooms(), s.list({ prefix: "reports/" }), s.list({ prefix: "bans/" }), hidesAll()]);
       const bset = new Set(bn.blobs.map(x => x.key.slice(5)));
       const users = (await Promise.all(us.blobs.slice(0, 300).map(x => s.get(x.key, { type: "json" })))).filter(Boolean).map(x => ({ u: x.u, at: x.at, banned: bset.has(x.u) }));
       const reports = (await Promise.all(rp.blobs.slice(0, 300).map(x => s.get(x.key, { type: "json" })))).filter(Boolean).sort((x, y) => y.t - x.t);
       const bans = await Promise.all(bn.blobs.map(async x => ({ u: x.key.slice(5), ...((await s.get(x.key, { type: "json" })) || {}) })));
-      return J({ users, reports, bans, rooms: rl.map(r => ({ id: r.id, name: r.name, pub: r.pub, n: Object.keys(r.members).length, owner: r.owner })) });
+      return J({ users, reports, bans, hides, rooms: rl.map(r => ({ id: r.id, name: r.name, pub: r.pub, n: Object.keys(r.members).length, owner: r.owner })) });
+    }
+    // Cover up or show a player's scores: mode = a game type or "all", what = "r" (rating), "s" (W/L/D) or "both"
+    if (M === "POST" && b === "hide") {
+      const t = U(body.u), on = !!body.on, what = ["r", "s", "both"].includes(body.what) ? body.what : "both";
+      const modes = body.mode === "all" ? MODES : MODES.includes(body.mode) ? [body.mode] : [];
+      if (!t || !modes.length) return J({ error: "Pick a player and a game type." }, 400);
+      const h = (await s.get("hides/" + t, { type: "json" })) || {};
+      for (const m of modes) {
+        h[m] = h[m] || {};
+        if (what !== "s") h[m].r = on;
+        if (what !== "r") h[m].s = on;
+        if (!h[m].r && !h[m].s) delete h[m];
+      }
+      if (Object.keys(h).length) await s.setJSON("hides/" + t, h); else await s.delete("hides/" + t);
+      return J({ ok: 1 });
     }
     if (M === "POST" && b === "ban") {
       const t = U(body.u);
@@ -322,12 +354,13 @@ export default async (req) => {
     }
     if (M === "GET" && !c) {
       let dirty = false;
+      const hs = await hidesAll(), adm = u === ADMIN();
       const rows = await Promise.all(Object.entries(room.members).map(async ([m, v]) => {
         const st = (await stats(m)) || EMPTY();
         if (!v.base || !v.base.rapid) { v.base = clone(st.rec); dirty = true; }
         const gain = {};
         for (const md of MODES) { const q = v.base[md] || Z(), r = st.rec[md]; gain[md] = { w: Math.max(0, r.w - q.w), l: Math.max(0, r.l - q.l), d: Math.max(0, r.d - q.d) }; }
-        return { u: m, ratings: st.ratings, rec: st.rec, gain };
+        return mask({ u: m, ratings: st.ratings, rec: st.rec, gain }, hs[m], adm);
       }));
       if (dirty) await save(room);
       return J({ name: room.name, pub: room.pub, owner: room.owner, isOwner: owner, code: member ? room.code : null, joined: member, rows,
