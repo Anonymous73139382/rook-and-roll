@@ -61,7 +61,7 @@ async function act(path,body,next,ask){if(ask&&!confirm(ask))return;try{await ap
 function drawChips(el,names,set){
  el.innerHTML=names.map(n=>`<button type="button" class="s ${set.has(n)?'':'o'}" data-c="${esc(n)}">${esc(n)}</button>`).join('')||'<span class="m">No one else yet.</span>';
  el.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const n=b.dataset.c;set.has(n)?set.delete(n):set.add(n);drawChips(el,names,set)})}
-async function loadAct(id){
+ async function loadAct(id){
  const el=$('#act');if(!el)return;el.innerHTML='<span class="m">Loading…</span>';
  try{const d=await api(`rooms/${id}/activity`);
   const rows=d.rows.slice().sort((a,b)=>b.last-a.last);
@@ -89,7 +89,7 @@ async function sendChat(id){
  const i=$('#ct'),text=i.value.trim();if(!text)return;i.disabled=true;
  try{await api(`rooms/${id}/chat`,{text,to:[...chatTo]});i.value='';chatBusy=false;await loadChat(id,false);$('#msgs').scrollTop=1e9}catch(e){alert(e.message)}
  i.disabled=false;i.focus()}
-async function mailView(m){
+ async function mailView(m){
  const us=await api('users');
  m.innerHTML=`<div class="card"><h2>New message</h2><label>To (tap names; you can pick several)</label><div class="chips" id="mchips"></div>
   <textarea id="mt" rows="3" maxlength="1000" placeholder="Write a message…"></textarea><div style="margin-top:8px"><button id="ms">Send</button> <span id="mm" class="m"></span></div></div>
@@ -155,7 +155,7 @@ async function adminView(m){
    el.querySelectorAll('[data-cd]').forEach(x=>x.onclick=()=>act('admin/chatdelete',{room:id,id:x.dataset.cd},()=>b.click(),'Delete this message?'))
   }catch(e){el.innerHTML=`<span class="l">${esc(e.message)}</span>`}});
 }
-async function render(){
+ async function render(){
  const m=$('#main');
  if(poll&&tok){clearInterval(poll);poll=null;pollTick=null}
  if(chatPoll){clearInterval(chatPoll);chatPoll=null}
@@ -228,4 +228,23 @@ function login(m){
  if(banMsg){er(banMsg);banMsg=''}
  const stop=()=>{if(poll){clearInterval(poll);poll=null}pollTick=null};
  function step2(u,code){
-  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below.
+  $('#st2').innerHTML=`<p>1. Open chess.com → Settings → Profile.<br>2. Set Location to <code>${esc(code)}</code> and save.<br>3. Come back here and tap the button below. We’ll keep checking and sign you in automatically.</p><p class="warn"><b>Important:</b> once you’ve tapped the button, stay on this page. Don’t switch tabs or apps, or the check pauses until you come back.</p><button id="vf">I’ve saved it</button><p id="ln" class="m"></p>`;
+  const reset=t=>{$('#vf').disabled=false;$('#vf').textContent=t||'I’ve saved it'};
+  $('#vf').onclick=()=>{
+   stop();const t0=Date.now();let busy=false;$('#vf').disabled=true;$('#vf').textContent='Linking…';er('');
+   const tick=async()=>{
+    if(busy)return;busy=true;const sec=Math.round((Date.now()-t0)/1000);
+    $('#ln').textContent=`Linking… checking chess.com (${sec}s). Stay on this page. You’ll be signed in as soon as your code shows up, usually under 2 minutes.`;
+    try{const v=await api('verify',{username:u});stop();localStorage.removeItem('pend');tok=v.token;user=v.username;isAdmin=null;localStorage.setItem('t',tok);localStorage.setItem('u',user);render();return}
+    catch(e){
+     if(/expired|banned/i.test(e.message)){stop();localStorage.removeItem('pend');er(e.message);$('#ln').textContent='';reset();busy=false;return}
+     if(sec>300){stop();$('#ln').textContent='Still not showing up. Check that your Location saved correctly on chess.com, then try again.';reset('Try again');busy=false;return}
+    }
+    busy=false};
+   pollTick=tick;tick();poll=setInterval(tick,LINK_MS)};
+ }
+ if(pend)step2(pend.u,pend.code);
+ $('#go').onclick=async()=>{try{er('');stop();const u=$('#un').value.trim();const d=await api('claim',{username:u});
+  localStorage.setItem('pend',JSON.stringify({u,code:d.code,t:Date.now()}));step2(u,d.code)}catch(e){er(e.message)}}}
+render();
+</script></body></html>
