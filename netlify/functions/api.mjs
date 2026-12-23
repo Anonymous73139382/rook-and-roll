@@ -120,7 +120,7 @@ export default async (req) => {
     if (!pend || Date.now() - pend.t > 3600000) return J({ error: "Code expired. Start again." }, 400);
     let pr = null, rl = false;
     try {
-      const r = await fetch("https://api.chess.com/pub/player/" + u + "?_=" + Date.now(), { ...UA, cache: "no-store" });
+      const r = await fetch("https://api.chess.com/pub/player/" + u, UA); Date.now(), { ...UA, cache: "no-store" });
       if (r.status === 429) rl = true; else if (r.ok) pr = await r.json();
     } catch {}
     if (rl) return J({ error: "Chess.com is busy right now. Keep waiting, we'll retry." }, 429);
